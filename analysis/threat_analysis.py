@@ -53,9 +53,20 @@ THREAT_WEIGHTS: Dict[str, float] = {
     "ship":               6.0,
     "vessel":             6.0,
     # ─── Debris / entanglement hazards ───────────────────────────────────────
-    "fishing net":        4.0,
-    "fishing_net":        4.0,
+    "fishing net":        4.5,
+    "fishing_net":        4.5,
+    "trash_net":          4.5,
+    "trash_rope":         3.5,
+    "trash_wreckage":     5.0,
+    "wreckage":           5.0,
+    "trash_pipe":         2.5,
+    "trash_bag":          2.0,
+    "trash_bottle":       1.5,
+    "trash_can":          1.5,
+    "trash_cup":          1.5,
+    "trash_other":        2.0,
     "debris":             3.0,
+    "marine debris":      2.5,
     "sharp debris":       5.0,
     "equipment":          2.0,
     # ─── Marine life — NOT a security threat ─────────────────────────────────
@@ -64,12 +75,22 @@ THREAT_WEIGHTS: Dict[str, float] = {
     "whale":              0.2,
     "dolphin":            0.1,
     "jellyfish":          0.1,
+    "octopus":            0.1,
+    "crab":               0.0,
+    "starfish":           0.0,
+    "eel":                0.2,
+    "echinus":            0.0,
+    "sea urchin":         0.0,
+    "holothurian":        0.0,
+    "sea cucumber":       0.0,
+    "scallop":            0.0,
     "coral":              0.0,
     "turtle":             0.0,
     "sea turtle":         0.0,
     "ray":                0.1,
     "marine life":        0.2,
     "marine animal":      0.2,
+    "animal_other":       0.2,
     "rock":               0.0,
     "plant":              0.0,
 }
@@ -85,9 +106,18 @@ SECURITY_CLASSES = {
 DIVER_CLASSES = {"person", "diver", "scuba diver", "human"}
 
 MARINE_LIFE_CLASSES = {
-    "fish", "shark", "whale", "dolphin", "jellyfish",
+    "fish", "shark", "whale", "dolphin", "jellyfish", "octopus",
     "coral", "sea_turtle", "sea turtle", "turtle", "ray",
-    "marine life", "marine animal",
+    "crab", "starfish", "eel", "echinus", "sea urchin",
+    "holothurian", "sea cucumber", "scallop",
+    "marine life", "marine animal", "animal_other",
+}
+
+DEBRIS_CLASSES = {
+    "trash_bag", "trash_bottle", "trash_can", "trash_cup",
+    "trash_net", "trash_rope", "trash_pipe", "trash_wreckage",
+    "trash_other", "debris", "marine debris", "fishing net",
+    "fishing_net", "wreckage", "equipment",
 }
 
 
@@ -99,6 +129,8 @@ def _category(label: str) -> str:
         return "Diver"          # separate from blanket "Security Threat"
     if lbl in MARINE_LIFE_CLASSES:
         return "Marine Life"
+    if lbl in DEBRIS_CLASSES:
+        return "Marine Debris"
     return "Object"
 
 

@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: jaldrishti-maritime-vision
+    runtime: docker
+    plan: standard
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: JALDRISHTI_PROFILE
+        value: lite
+      - key: ENABLE_MIDAS
+        value: "true"
+      - key: MODEL_URL
+        sync: false

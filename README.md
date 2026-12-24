@@ -1,121 +1,187 @@
-# 🌊 JalDrishti – See Underwater, For Real
+<p align="center">
+  <img src="static/img/logo-banner.png" alt="JalDrishti | Underwater Vision & Maritime Intelligence" width="100%">
+</p>
 
-**Your murky underwater photos? We fix that.**  
-JalDrishti is a deep-learning sidekick that takes sad, blurry, greenish underwater images and turns them into something you’d actually want to look at. Built for a uni project, kept readable on purpose (viva-friendly, promise).
+# JalDrishti | Underwater Vision & Maritime Intelligence
 
----
+**JalDrishti** is an end-to-end underwater computer vision platform that restores color-cast, turbid subsea imagery and extracts real-time maritime intelligence — combining **ResNet34 U-Net restoration**, **hybrid YOLOv8 marine & diver detection**, **MiDaS monocular depth estimation**, **Dark Channel Prior water-quality analytics**, and **calibrated threat scoring** behind a unified Flask API and oceanographic web console.
 
-## 🎯 What’s the vibe?
-
-- **You give us**: One sad underwater image (turbid, low contrast, that classic “everything is green” vibe).
-- **We give you**: A cleaner, punchier image with better contrast, nicer colours, and edges that don’t look like mush.
-- **The magic**: A U-Net that learned from **paired data** — degraded → clean — so it actually knows what “good” looks like.
-
-There’s also a **web UI** so you can drag-and-drop and slide before/after. No terminal required. 🖼️
+> **1-Click Demo Built In**: Three curated underwater scenes (`Subsea Survey Divers`, `Reef Barracuda`, `Blue Grotto Cavern`) ship in `static/samples/` so visitors on your website or LinkedIn can test the entire pipeline instantly without uploading a file.
 
 ---
 
-## ⚡ Quick start
+## System Architecture
+
+```mermaid
+flowchart LR
+    UI["Web Console (static/)<br/>Before/After Scrubber · Telemetry · Batch · Gallery"]
+    API["Flask + Gunicorn API (api.py)"]
+    ENH["ResNet34 U-Net + Adaptive OpenCV<br/>Color Restoration & Backscatter Removal"]
+    DET["Hybrid YOLOv8 Detector<br/>Marine Fauna + Diver + Threat Scoring"]
+    DEP["MiDaS Depth Estimator<br/>Monocular Depth & Near/Mid/Far Zones"]
+    WQ["Water Optics Engine<br/>Dark Channel Turbidity · Visibility · RGB Attenuation"]
+
+    UI -->|POST /api/enhance| API
+    UI -->|POST /api/detect| API
+    UI -->|POST /api/depth| API
+    UI -->|POST /api/analyze-water| API
+    API --> ENH
+    API --> DET
+    API --> DEP
+    API --> WQ
+```
+
+---
+
+## Key Capabilities
+
+| Module | Method | Output |
+|---|---|---|
+| **Image Restoration** | Transfer-learned ResNet34 U-Net + adaptive white balance, CLAHE, backscatter suppression & depth-aware contrast | Restored full-res PNG + Classical OpenCV comparison + PSNR / SSIM / UIQM / UCIQE / EPS |
+| **Object Detection & Threat Assessment** | Custom marine YOLOv8 + COCO Diver detector with scene-aware post-processing | Annotated image, class confidence bars, calibrated 0–100 threat score (Green / Yellow / Red) & operator recommendations |
+| **Monocular Depth Topography** | `MiDaS_small` (with offline-safe heuristic fallback) | Normalized depth map + Near / Mid / Far zone distribution |
+| **Environmental Optics** | Dark Channel Prior turbidity + block-contrast visibility + RGB channel attenuation | Visibility range (m), turbidity index/level, environment classification (`Clear Surface Water`, `Moderate Coastal`, `Highly Turbid`, `Deep Sea`, `Seabed`) |
+
+---
+
+## Quick Start (Reproducible Anywhere)
+
+### Option 1 — Docker Compose (Recommended, Zero Dependency Issues)
 
 ```bash
-git lfs install
-git lfs pull
+git clone https://github.com/<your-username>/JalDrishti.git
+cd JalDrishti
+cp .env.example .env
+docker compose up --build
+```
+
+Open **http://localhost:5500**.
+
+### Option 2 — Local Python (One-Command Script)
+
+**Windows (PowerShell):**
+```powershell
+.\scripts\run.ps1
+# Or specify resource profile & port:
+.\scripts\run.ps1 -Profile lite -Port 5500
+```
+
+**macOS / Linux:**
+```bash
+chmod +x scripts/run.sh
+./scripts/run.sh
+```
+
+**Manual setup:**
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-```
-
-`git lfs pull` is required in this repo because large model/checkpoint files are
-stored via Git LFS (for example `data/JalDrishti/*` and
-`outputs/checkpoints/*`).
-
-Folders you’ll care about (they pop up when needed):
-
-- `data/raw/` – the blurry / green stuff  
-- `data/enhanced/` – the “reference” clean versions  
-- `outputs/` – checkpoints, pretty plots, and logs  
-
-Using **UIEB**? Point `organize_uieb_data.py` at your Kaggle cache and run:
-
-```bash
-python organize_uieb_data.py
-```
-
-That’ll copy a fixed subset of paired images into `data/raw/` and `data/enhanced/`. Easy.
-
----
-
-## 🚀 Run everything
-
-**Train the model** (grab coffee for long runs):
-
-```bash
-python train.py
-```
-
-This will split data, train the U-Net (L1 + SSIM, plus VGG perceptual when it can), save the best checkpoint to `outputs/checkpoints/best_model.pth`, and dump per-epoch comparison pics and training curves. All the good stuff.
-
-**Evaluate on validation set:**
-
-```bash
-python evaluate.py
-```
-
-**Enhance one image from the CLI:**
-
-```bash
-python inference.py input.jpg output.jpg
-```
-
-**Fire up the web UI:**
-
-```bash
+cp .env.example .env
 python api.py
 ```
 
-Then open **http://localhost:5500** and upload something. Drag, drop, compare. 🎨
+Open **http://localhost:5500** and click any built-in sample scene or drag-and-drop an underwater image.
 
 ---
 
-## 🧠 Model & training (the short version)
+## Runtime Profiles & Environment Variables
 
-- **Architecture**: U-Net, 4 down / 4 up stages, skip connections, BatchNorm + ReLU, Sigmoid at the end so outputs stay in \([0, 1]\).
-- **Input size**: \(256 \times 256 \times 3\) (we resize for you).
-- **Loss** (when VGG is available):  
-  \(\text{loss} = 0.6 \cdot \text{L1} + 0.3 \cdot \text{SSIMLoss} + 0.1 \cdot \text{VGG perceptual}\).  
-  No VGG (offline / SSL)? We fall back to L1 + SSIM. No drama.
-- **Optimizer**: Adam, lr \(1 \times 10^{-4}\), batch size 8.
-- **Epochs**: tweak in `config.py` (e.g. 15 for a quick sanity run, ~80 when you’re serious).
-- **Early stopping**: we bail if validation loss gets boring for a while.
+Configure via `.env` (see [`.env.example`](.env.example)):
 
-We log **PSNR** (dB) and **SSIM** (0–1) so you can flex in the report.
-
----
-
-## 📁 What’s in the box?
-
-| File / folder      | What it does |
-|--------------------|--------------|
-| `config.py`        | Paths, image size, hyperparameters. Your control panel. |
-| `dataset.py`       | Paired dataset, resize + light augmentation. |
-| `model.py`         | U-Net: encoder–decoder + skip connections. |
-| `losses.py`        | SSIM loss + optional VGG16 perceptual, one combined class. |
-| `train.py`         | Training loop, early stopping, checkpointing, per-epoch grids. |
-| `evaluate.py`      | Run on validation split, report PSNR/SSIM. |
-| `inference.py`     | CLI: one image in, one enhanced image out. |
-| `utils.py`         | Metrics, training curves, comparison image saving. |
-| `api.py`           | Flask backend: loads `best_model.pth`, serves `/api/enhance`. |
-| `static/`          | The JalDrishti web UI (HTML/CSS/JS). |
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` | `5500` (`7860` in Docker) | HTTP port (`$PORT` is respected automatically on HF Spaces, Render, Railway, Cloud Run) |
+| `JALDRISHTI_PROFILE` | `balanced` (`lite` in Docker) | `lite` (low-RAM cloud: single YOLO @ 640px, 960px enhance cap), `balanced` (Marine + Diver @ 960px), `full` (local GPU ensemble @ 1280px) |
+| `MODEL_PATH` | `outputs/checkpoints/best_model.pth` | Path to trained U-Net checkpoint |
+| `MODEL_URL` | *(empty)* | Optional HTTPS URL (e.g. Hugging Face Hub / GitHub Release) to auto-download `best_model.pth` on first boot |
+| `ENABLE_MIDAS` | `true` | Toggle MiDaS neural depth (`false` uses instant heuristic depth for ultra-low RAM) |
 
 ---
 
-## 🐠 Honest fine print
+## Hosting Live (For Your Website & LinkedIn)
 
-- Trained on a **limited UIEB subset**, so it’s good but not magic on every ocean on Earth.
-- Default training is CPU; long runs can be slow. Drop `NUM_EPOCHS` in `config.py` for quick experiments.
-- Goal here is **clarity and explainability** for viva/review, not to outdo every SOTA paper. Still looks great on a slide. 📊
-- First run may still download some third-party runtime weights (for example
-  torch hub caches such as MiDaS dependencies) if they are not present on the
-  user machine.
+Because JalDrishti runs PyTorch + YOLOv8 + OpenCV, **containerized hosts** (not 250 MB serverless lambdas) are the right fit:
+
+### 1. Hugging Face Spaces (Free 16 GB RAM CPU — Best for Portfolio Live Demos!)
+1. Create a new Space on [huggingface.co/new-space](https://huggingface.co/new-space) and select **Docker → Blank**.
+2. Push this repository to your Space (the `Dockerfile` already listens on `PORT=7860`, sets `JALDRISHTI_PROFILE=lite`, and supports non-root Space containers).
+3. Upload `best_model.pth` via Git LFS or set `MODEL_URL` in Space **Settings → Variables & Secrets**.
+4. Link your Space URL (`https://<user>-jaldrishti.hf.space`) on LinkedIn or embed it in your personal website via `<iframe>` or a direct "Launch Live Demo" button.
+
+### 2. Render (One-Click Blueprint via `render.yaml`)
+1. Push this repo to GitHub.
+2. On [render.com](https://render.com), click **New → Blueprint**, connect your repo, and Render reads [`render.yaml`](render.yaml) automatically.
+3. Add `MODEL_URL` (pointing to your `best_model.pth` release asset) in Render environment variables.
+
+### 3. Railway / Fly.io / Cloud Run
+- Connect the GitHub repo directly; all three auto-detect [`Dockerfile`](Dockerfile), inject `$PORT`, and probe `/api/health`.
 
 ---
 
-**JalDrishti** – because the sea is cool and your photos should show it. 🌊✨
+## API Endpoints
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/` | `GET` | Oceanographic Vision Console UI |
+| `/api/health` | `GET` | Instant liveness check (`200 OK`) |
+| `/api/status` | `GET` | Model load state, device, parameter count & module availability (`?probe=1` for deep check) |
+| `/api/samples` | `GET` | Built-in demo underwater images |
+| `/api/enhance` | `POST` | Multipart `image` → Hybrid U-Net + Classical OpenCV outputs + PSNR/SSIM/UIQM/UCIQE/EPS |
+| `/api/detect` | `POST` | Multipart `image` → Annotated detections + calibrated threat score & recommendations |
+| `/api/depth` | `POST` | Multipart `image` → MiDaS depth map + Near/Mid/Far zone distribution |
+| `/api/analyze-water` | `POST` | Multipart `image` → Visibility (m), turbidity index, RGB attenuation, environment class |
+| `/api/gallery` | `GET` | List persisted gallery entries |
+| `/api/gallery/save` | `POST` | Save enhanced image & metrics to gallery |
+| `/api/gallery/clear` | `DELETE` | Clear gallery |
+
+---
+
+## Training & Evaluation (Optional)
+
+Install the optional training packages noted at the bottom of `requirements.txt` (`lightning`, `torchmetrics`, `tensorboard`), then run:
+
+```bash
+python train/train.py
+python train/evaluate.py
+python train/inference.py input.jpg output.png
+```
+
+---
+
+## Project Structure
+
+```text
+JalDrishti/
+├── api.py                    # Flask API server (dev entrypoint: python api.py)
+├── wsgi.py                   # Production WSGI entrypoint (gunicorn wsgi:app)
+├── config.py                 # Env-driven central configuration & resource profiles
+├── enhance.py                # Hybrid ResNet34 U-Net + adaptive OpenCV restoration
+├── model_loader.py           # Checkpoint loader with optional MODEL_URL auto-fetch
+├── analysis/
+│   ├── image_quality.py      # Vectorized PSNR, SSIM, UIQM, UCIQE, EPS
+│   ├── threat_analysis.py    # Calibrated 0–100 maritime threat scoring
+│   └── water_quality.py      # Dark Channel Prior turbidity, visibility & RGB attenuation
+├── depth/
+│   └── depth_estimator.py    # MiDaS monocular depth + Near/Mid/Far zone metrics
+├── detection/
+│   ├── pipeline.py           # 2-stage video-ready detection orchestrator
+│   ├── yoloe_detector.py     # YOLOE-11m-Seg + prompt-free safety net
+│   ├── species_classifier.py # DFN2B-CLIP gate + BioCLIP marine species ID
+│   ├── gemini_segmenter.py   # Optional Gemini 2.5 Flash native segmentation
+│   └── contour_extractor.py  # Smooth contour fallback
+├── static/
+│   ├── index.html            # Oceanographic Vision Console UI
+│   ├── css/styles.css        # Design system tokens & responsive layout (see DESIGN.md)
+│   ├── js/                   # Modular api.js, ui.js, animation.js
+│   └── samples/              # Built-in 1-click demo scenes
+├── train/                    # U-Net model definition, dataset, training & CLI inference
+├── pipeline/                 # 14-step marine YOLO dataset & training pipeline
+├── scripts/                  # Cross-platform local runners (run.ps1, run.sh)
+├── Dockerfile                # Production Gunicorn container (HF Spaces / Render / Docker)
+├── docker-compose.yml        # Local one-command container orchestration
+├── render.yaml               # One-click Render deployment blueprint
+├── .env.example              # Safe env var template (copy to .env locally)
+├── requirements.txt          # Single unified dependency file
+└── DESIGN.md                 # Frontend design specification
+```

@@ -1,11 +1,85 @@
 """
 config.py — Central configuration for JalDrishti Maritime Security Vision System.
-All modules import from here. Change values once, effects propagate everywhere.
+All modules import from here. Supports environment variables (and optional .env)
+so local dev, Docker, Hugging Face Spaces, Render, and Railway work without
+editing code.
 """
 import os
 import torch
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    val = os.environ.get(name)
+    if val is None or val == "":
+        return default
+    return val.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    val = os.environ.get(name)
+    if val is None or val == "":
+        return default
+    try:
+        return int(val)
+    except ValueError:
+        return default
+
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if not os.environ.get("HF_HOME"):
+    os.environ["HF_HOME"] = os.path.join(BASE_DIR, ".cache", "huggingface")
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+
+# ── Runtime / Server configuration ───────────────────────────────────────────
+HOST = os.environ.get("HOST", "0.0.0.0")
+PORT = _env_int("PORT", 5500)
+
+# Deployment resource profile:
+#   "lite"     -> Low-RAM cloud (Render/Railway/HF CPU): single YOLO + 640px + 960px max enhance
+#   "balanced" -> Mid-tier server: marine + diver YOLO @ 960px
+#   "full"     -> Local GPU / high-RAM workstation: full multi-model ensemble @ 1280px
+RUNTIME_PROFILE = os.environ.get("JALDRISHTI_PROFILE", "balanced").strip().lower()
+if RUNTIME_PROFILE not in {"lite", "balanced", "full"}:
+    RUNTIME_PROFILE = "balanced"
+
+MAX_ENHANCE_SIDE = _env_int(
+    "MAX_ENHANCE_SIDE",
+    960 if RUNTIME_PROFILE == "lite" else 1280,
+)
+# Depth estimation (set false to force ultra-fast heuristic depth on low-RAM hosts)
+ENABLE_MIDAS = _env_bool("ENABLE_MIDAS", True)
+
+# Segmentation, Open-Vocab YOLOE, Specialist Species Classifier & Agentic/n8n
+ENABLE_YOLOE_SEGMENTER = _env_bool("ENABLE_YOLOE_SEGMENTER", True)
+YOLOE_WEIGHTS = os.environ.get(
+    "YOLOE_WEIGHTS",
+    "yoloe-11s-seg.pt" if RUNTIME_PROFILE == "lite" else "yoloe-11m-seg.pt",
+)
+YOLOE_CONF_THRESH = float(os.environ.get("YOLOE_CONF_THRESH", "0.18"))
+YOLOE_IMG_SIZE = _env_int("YOLOE_IMG_SIZE", 640)
+
+# Prompt-Free YOLOE safety net (4,585 built-in classes — catches close-ups like Sea Lion)
+ENABLE_YOLOE_PROMPT_FREE = _env_bool("ENABLE_YOLOE_PROMPT_FREE", True)
+YOLOE_PF_WEIGHTS = os.environ.get("YOLOE_PF_WEIGHTS", "yoloe-11s-seg-pf.pt")
+YOLOE_PF_CONF_THRESH = float(os.environ.get("YOLOE_PF_CONF_THRESH", "0.16"))
+
+# Stage 2 Specialist Crop Classifier: DFN2B-CLIP (Domain & Distractor Gate) + BioCLIP (Species ID)
+ENABLE_SPECIES_CLASSIFIER = _env_bool("ENABLE_SPECIES_CLASSIFIER", True)
+SIGLIP2_MODEL_ID = os.environ.get("SIGLIP2_MODEL_ID", "hf-hub:apple/DFN2B-CLIP-ViT-B-16")
+BIOCLIP_MODEL_ID = os.environ.get("BIOCLIP_MODEL_ID", "hf-hub:imageomics/bioclip")
+ENABLE_BIOCLIP = _env_bool("ENABLE_BIOCLIP", RUNTIME_PROFILE != "lite")
+
+ENABLE_SAM_SEGMENTATION = _env_bool("ENABLE_SAM_SEGMENTATION", RUNTIME_PROFILE != "lite")
+FASTSAM_WEIGHTS = os.environ.get("FASTSAM_WEIGHTS", "FastSAM-s.pt")
+N8N_WEBHOOK_URL = os.environ.get("N8N_WEBHOOK_URL", "").strip()
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+ENABLE_GEMINI_SEGMENTATION = _env_bool("ENABLE_GEMINI_SEGMENTATION", False)
 
 # ── Data paths ───────────────────────────────────────────────────────────────
 DATA_DIR     = os.path.join(BASE_DIR, 'data')
@@ -107,53 +181,61 @@ def _pick_trained_yolo_weights() -> str:
     return "yolov8l-worldv2.pt"
 
 
-YOLO_WEIGHTS = _pick_trained_yolo_weights()
+YOLO_WEIGHTS = os.environ.get("YOLO_WEIGHTS", "").strip() or _pick_trained_yolo_weights()
 _USING_TRAINED_WEIGHTS = isinstance(YOLO_WEIGHTS, str) and (os.path.isabs(YOLO_WEIGHTS) and os.path.exists(YOLO_WEIGHTS))
 # Early epochs produce low-confidence boxes; use a softer threshold while training checkpoints are used.
 YOLO_CONF_THRESH = 0.08 if _USING_TRAINED_WEIGHTS else 0.12
 YOLO_IOU_THRESH  = 0.45
-YOLO_IMG_SIZE    = 1280
+YOLO_IMG_SIZE    = _env_int(
+    "YOLO_IMG_SIZE",
+    640 if RUNTIME_PROFILE == "lite" else 1280,
+)
 YOLO_TTA         = False
 YOLO_MULTI_SCALE = False
 
 # ── Diver detection (pretrained, COCO person → Diver) ─────────────────────────
 # Your custom-trained marine model does not include a "diver" class. To keep
-# diver detection (as the project had before the pipeline), we run a small
-# pretrained model alongside the marine model and merge results.
-ENABLE_DIVER_DETECTOR = True
-DIVER_WEIGHTS         = "yolov8x.pt"
-DIVER_CONF_THRESH     = 0.30
+# diver detection, we run a pretrained model alongside the marine model and merge.
+ENABLE_DIVER_DETECTOR = _env_bool("ENABLE_DIVER_DETECTOR", RUNTIME_PROFILE != "lite")
+DIVER_WEIGHTS         = os.environ.get(
+    "DIVER_WEIGHTS",
+    "yolov8n.pt" if RUNTIME_PROFILE == "lite" else ("yolov8x.pt" if os.path.exists(os.path.join(BASE_DIR, "yolov8x.pt")) else "yolov8s.pt"),
+)
+DIVER_CONF_THRESH     = 0.18
 DIVER_IOU_THRESH      = 0.45
-DIVER_IMG_SIZE        = 1280
+DIVER_IMG_SIZE        = _env_int("DIVER_IMG_SIZE", YOLO_IMG_SIZE)
 
 # ── Specialist detectors (optional, togglable) ───────────────────────────────
 # These run alongside the marine + diver detectors when enabled and keep only
 # their target classes for stronger class-specific recall.
-ENABLE_SHARK_DETECTOR  = True
-SHARK_WEIGHTS          = "yolov8l.pt"
+ENABLE_SHARK_DETECTOR  = _env_bool("ENABLE_SHARK_DETECTOR", RUNTIME_PROFILE == "full")
+SHARK_WEIGHTS          = os.environ.get("SHARK_WEIGHTS", "yolov8l.pt")
 SHARK_CONF_THRESH      = 0.15
 SHARK_IOU_THRESH       = 0.45
-SHARK_IMG_SIZE         = 1280
+SHARK_IMG_SIZE         = _env_int("SHARK_IMG_SIZE", YOLO_IMG_SIZE)
 
-ENABLE_FISH_DETECTOR   = True
-FISH_WEIGHTS           = "yolov8m.pt"
+ENABLE_FISH_DETECTOR   = _env_bool("ENABLE_FISH_DETECTOR", RUNTIME_PROFILE == "full")
+FISH_WEIGHTS           = os.environ.get("FISH_WEIGHTS", "yolov8m.pt")
 FISH_CONF_THRESH       = 0.15
 FISH_IOU_THRESH        = 0.45
-FISH_IMG_SIZE          = 1280
+FISH_IMG_SIZE          = _env_int("FISH_IMG_SIZE", YOLO_IMG_SIZE)
 
 # Hard minimum confidence filter applied before final response.
-DETECTION_MIN_CONFIDENCE = 0.15
-STRICT_MARINE_LABELS_ONLY = True
-ENABLE_WORLD_MARINE_AUGMENT = False
+DETECTION_MIN_CONFIDENCE = 0.12
+STRICT_MARINE_LABELS_ONLY = _env_bool("STRICT_MARINE_LABELS_ONLY", False)
+ENABLE_WORLD_MARINE_AUGMENT = _env_bool("ENABLE_WORLD_MARINE_AUGMENT", RUNTIME_PROFILE != "lite")
 ENABLE_STRUCTURE_RESCUE = False
 # Runtime behavior mode for /api/detect:
 # - marine_clean: strict diver/fish/shark outputs, low noise
 # - full_debug:   keep wider labels/augmentations for debugging
-DETECTION_MODE = "marine_clean"
+DETECTION_MODE = os.environ.get("DETECTION_MODE", "marine_clean")
 
 # Active detector profile for /api/detect when request does not provide one.
 # Allowed: "base", "marine_only", "shark_focus", "fish_focus", "full"
-DETECTION_PROFILE      = "full"
+DETECTION_PROFILE      = os.environ.get(
+    "DETECTION_PROFILE",
+    "full" if RUNTIME_PROFILE == "full" else "base",
+)
 
 # ── Detection input preprocessing ─────────────────────────────────────────────
 # If True, `/api/detect` will run inference on the "classical OpenCV polish"

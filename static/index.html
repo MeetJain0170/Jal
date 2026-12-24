@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>JalDrishti | Underwater Vision &amp; Maritime Intelligence</title>
+  <meta name="description" content="Real-time underwater image restoration, marine object detection, monocular depth estimation, and water-quality optics platform.">
+  <link rel="icon" type="image/svg+xml" href="/static/img/logo.svg">
+  <link rel="apple-touch-icon" href="/static/img/logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261224a">
+</head>
+<body>
+  <div class="backdrop-layer" aria-hidden="true"></div>
+  <canvas id="bathymetry-canvas" aria-hidden="true"></canvas>
+
+  <div class="shell">
+    <!-- ═══════════ TOPBAR ═══════════ -->
+    <header class="topbar">
+      <a href="/" class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <img src="/static/img/logo.svg" alt="JalDrishti" width="38" height="38">
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">Jal<span>Drishti</span></span>
+          <span class="brand-sub">Maritime Vision Console</span>
+        </div>
+      </a>
+
+      <nav class="nav-tabs" role="tablist" aria-label="Workspace sections">
+        <button class="tab-btn active" role="tab" aria-selected="true" data-tab="single">Console</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="batch">Batch</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="gallery">Gallery</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="stats">System</button>
+      </nav>
+
+      <div class="topbar-meta">
+        <button type="button" class="btn btn-ghost btn-sm" id="btnToggleCreatures" title="Toggle animated marine life background" aria-pressed="true">
+          Marine BG: ON
+        </button>
+        <div class="nav-kpi">
+          <span class="nav-kpi-label">Processed</span>
+          <span class="nav-kpi-val" id="totalProcessed">0</span>
+        </div>
+        <div class="nav-kpi">
+          <span class="nav-kpi-label">Avg PSNR</span>
+          <span class="nav-kpi-val" id="avgPSNR">--</span>
+        </div>
+        <div class="status-chip" id="status" role="status">
+          <span class="status-dot"></span>
+          <span class="status-text">Connecting…</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- ═══════════ CONSOLE / SINGLE IMAGE TAB ═══════════ -->
+    <main class="tab-content active" id="single-tab">
+
+      <!-- Asymmetric Editorial Intake (Hero + Upload + 1-Click Samples) -->
+      <section class="intake-grid" id="intakeWorkspace">
+        <div class="editorial-col">
+          <div class="eyebrow">Subsea Optical Restoration &amp; Telemetry</div>
+          <h1 class="hero-title">Restore murky subsea imagery into <em>actionable vision</em>.</h1>
+          <p class="hero-lead">
+            Upload a raw underwater frame, or launch one of the curated subsea scenes, to run auto-evaluated color restoration, pixel-level marine &amp; diver detection, MiDaS monocular depth, and Dark Channel turbidity optics in a single pass.
+          </p>
+
+          <dl class="spec-list">
+            <div class="spec-item">
+              <dt>Auto-Evaluated Enhancer</dt>
+              <dd>Ancuti Pyramid + U-Net (UIQM/UCIQE Gated)</dd>
+            </div>
+            <div class="spec-item">
+              <dt>Open-Vocab Segmentation</dt>
+              <dd>YOLOE-11-Seg Pixel Masks + Custom Marine</dd>
+            </div>
+            <div class="spec-item">
+              <dt>Depth Topography</dt>
+              <dd>MiDaS Monocular + Zone Split</dd>
+            </div>
+            <div class="spec-item">
+              <dt>Agentic RAG &amp; Automation</dt>
+              <dd>Maritime SOP Brief + n8n Webhook Dispatch</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="intake-card">
+          <div class="dropzone" id="dropZone">
+            <div class="dropzone-icon" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+            </div>
+            <h2>Drop an underwater frame</h2>
+            <p>Full-resolution enhancement, detection, depth map &amp; optical report.</p>
+            <label for="fileInput" class="btn btn-primary">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+              Choose Image
+            </label>
+            <input type="file" id="fileInput" accept="image/*" hidden>
+            <div class="format-hint">JPG · PNG · WEBP · processed locally by your JalDrishti server</div>
+          </div>
+
+          <div class="samples-section" id="samplesSection">
+            <div class="samples-header">
+              <span class="samples-title">Try a sample scene</span>
+              <span class="samples-hint">1-click live pipeline</span>
+            </div>
+            <div class="samples-grid" id="samplesGrid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Unified Analysis Dashboard (shown after file/sample selection) -->
+      <section class="results-stack" id="resultsSection" style="display:none;">
+
+        <!-- Pipeline Telemetry & Action Toolbar -->
+        <div class="pipeline-toolbar">
+          <div class="pipeline-steps" aria-label="Pipeline progress">
+            <div class="pipeline-step" id="pipe-enhance"><span class="pipe-dot"></span><span>Restoration</span></div>
+            <span class="pipe-arrow" aria-hidden="true">›</span>
+            <div class="pipeline-step" id="pipe-detect"><span class="pipe-dot"></span><span>Detection</span></div>
+            <span class="pipe-arrow" aria-hidden="true">›</span>
+            <div class="pipeline-step" id="pipe-depth"><span class="pipe-dot"></span><span>Depth</span></div>
+            <span class="pipe-arrow" aria-hidden="true">›</span>
+            <div class="pipeline-step" id="pipe-water"><span class="pipe-dot"></span><span>Water Optics</span></div>
+          </div>
+
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-sm" id="btnDownload">Download PNG</button>
+            <button type="button" class="btn btn-sm" id="btnExportCard">Split Card PNG</button>
+            <button type="button" class="btn btn-sm" id="btnSaveGallery">Save to Gallery</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnAnalyzeAnother">New Frame</button>
+          </div>
+        </div>
+
+        <!-- PRIMARY STAGE: Interactive Before / After Comparison + Benchmark Strip -->
+        <article class="panel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span>Optical Restoration</span>
+              <span class="panel-tag" id="activeFileLabel">--</span>
+              <span class="panel-tag" id="evalWinnerBadge" style="color:var(--accent);">Auto-Evaluated</span>
+            </div>
+            <div class="stage-controls">
+              <div class="seg-group" role="group" aria-label="Comparison view">
+                <button type="button" class="seg-btn active" data-layout="split">Scrubber</button>
+                <button type="button" class="seg-btn" data-layout="side">Side-by-Side</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="module-pending" id="comparePending" style="display:none;">
+            <div class="spinner-ring"></div>
+            <span>Evaluating Ancuti Multi-Scale Fusion &amp; ResNet34 U-Net…</span>
+          </div>
+
+          <div id="compareContent" style="display:none;">
+            <div class="compare-stage">
+              <!-- Split Interactive Scrubber -->
+              <div class="compare-viewport" id="compareSplitView">
+                <img id="imgOriginal" alt="Original raw underwater frame">
+                <div class="compare-after-layer" id="compareAfterLayer">
+                  <img id="imgEnhancedActive" alt="Restored underwater frame">
+                </div>
+                <div class="compare-divider" id="compareDivider"></div>
+                <div class="compare-knob" id="compareKnob" role="slider" tabindex="0" aria-label="Before and after split position" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <polyline points="15 18 9 12 15 6" transform="translate(-4,0)"/>
+                    <polyline points="9 18 15 12 9 6" transform="translate(4,0)"/>
+                  </svg>
+                </div>
+                <span class="compare-pill left">Original Raw</span>
+                <span class="compare-pill right" id="compareAfterLabel">JalDrishti Restored</span>
+              </div>
+
+              <!-- Side-by-Side View -->
+              <div class="side-by-side-grid" id="compareSideView">
+                <div class="sbs-pane">
+                  <span class="compare-pill left">Original Raw</span>
+                  <img id="sbsOriginal" alt="Original raw underwater frame">
+                </div>
+                <div class="sbs-pane">
+                  <span class="compare-pill right" id="sbsAfterLabel">JalDrishti Restored</span>
+                  <img id="sbsEnhanced" alt="Restored underwater frame">
+                </div>
+              </div>
+            </div>
+
+            <!-- Benchmark Metrics Strip -->
+            <div class="metrics-strip">
+              <div class="metric-cell has-tip" data-tip="Input frame dimensions (width × height).">
+                <span class="metric-k">Resolution</span>
+                <span class="metric-v" id="imgSize">--</span>
+              </div>
+              <div class="metric-cell has-tip" data-tip="Peak Signal-to-Noise Ratio (dB) between original and restored frame.">
+                <span class="metric-k">PSNR</span>
+                <span class="metric-v" id="psnrScore">--</span>
+              </div>
+              <div class="metric-cell has-tip" data-tip="Structural Similarity Index (0-1). Closer to 1 indicates preserved scene geometry.">
+                <span class="metric-k">SSIM</span>
+                <span class="metric-v" id="ssimScore">--</span>
+              </div>
+              <div class="metric-cell has-tip" data-tip="Underwater Image Quality Measure (Panetta 2016): chroma, sharpness, and contrast.">
+                <span class="metric-k">UIQM</span>
+                <span class="metric-v" id="uiqmScore">--</span>
+              </div>
+              <div class="metric-cell has-tip" data-tip="Underwater Color Image Quality Evaluation (Yang 2015). Higher indicates balanced subsea chroma.">
+                <span class="metric-k">UCIQE</span>
+                <span class="metric-v" id="uciqeScore">--</span>
+              </div>
+              <div class="metric-cell has-tip" data-tip="Edge Preservation Score. Values >= 1.0 confirm crisp edge retention.">
+                <span class="metric-k">EPS</span>
+                <span class="metric-v" id="epsScore">--</span>
+              </div>
+              <div class="metric-cell has-tip" data-tip="End-to-end restoration latency for this frame.">
+                <span class="metric-k">Latency</span>
+                <span class="metric-v" id="procTime">--</span>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- ROW 2: Object Detection (1.25fr) + Threat & Confidence Telemetry (1fr) -->
+        <div class="telemetry-row-detect">
+          <article class="panel">
+            <div class="panel-header">
+              <div class="panel-title">Marine &amp; Diver Detection</div>
+              <span class="panel-tag" id="detectCountTag">Scanning…</span>
+            </div>
+            <div class="panel-body">
+              <div class="media-frame">
+                <div class="module-pending" id="detectPending">
+                  <div class="spinner-ring"></div>
+                  <span>Running hybrid YOLOv8 inference…</span>
+                </div>
+                <div class="detect-stage" id="detectStage" style="display:none;">
+                  <img id="annotatedImg" alt="Underwater object identification">
+                  <canvas class="detect-overlay-canvas" id="detectOverlayCanvas"></canvas>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-header">
+              <div class="panel-title">Threat &amp; Confidence Telemetry</div>
+              <span class="panel-tag has-tip" data-tip="Confidence % measures detector certainty for each class label, separate from operational threat severity.">0-100 Scale</span>
+            </div>
+            <div class="panel-body">
+              <div class="module-pending" id="threatPending">
+                <div class="spinner-ring"></div>
+                <span>Computing calibrated threat score…</span>
+              </div>
+
+              <div id="threatPanel" style="display:none;">
+                <div class="threat-summary">
+                  <div class="threat-score-block">
+                    <div class="threat-box" id="threatRing"><span id="threatScoreVal">0</span></div>
+                    <div>
+                      <div class="threat-label">Operational Alert</div>
+                      <div class="alert-badge" id="alertBadge">GREEN NOMINAL</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="recommend-list" id="recommendList"></div>
+
+                <div class="detect-list-header">
+                  <span class="panel-title" style="font-size:0.7rem;">Detected Objects</span>
+                  <span class="panel-tag">Confidence</span>
+                </div>
+                <div class="detect-list-wrap" id="detectList"></div>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <!-- ROW 3: Depth Topography (1fr) + Environmental Water Optics (1.15fr) -->
+        <div class="telemetry-row-env">
+          <article class="panel">
+            <div class="panel-header">
+              <div class="panel-title">Monocular Depth Topography</div>
+              <span class="panel-tag" id="depthSourceTag">MiDaS</span>
+            </div>
+            <div class="panel-body">
+              <div class="media-frame">
+                <div class="module-pending" id="depthPending">
+                  <div class="spinner-ring"></div>
+                  <span>Estimating relative depth map…</span>
+                </div>
+                <img id="depthMapImg" style="display:none;" alt="Monocular depth map">
+              </div>
+
+              <div class="depth-zones-wrap">
+                <div class="depth-zone-header">
+                  <span>Relative Depth Zones</span>
+                  <span>Mean Depth: <strong id="avgDepth" style="color:var(--ink-1);">--</strong></span>
+                </div>
+                <div class="depth-zone-bar has-tip" data-tip="Relative near/mid/far pixel coverage inferred from monocular depth estimation.">
+                  <div class="dz near" id="dzNear" style="flex:33"></div>
+                  <div class="dz mid" id="dzMid" style="flex:34"></div>
+                  <div class="dz far" id="dzFar" style="flex:33"></div>
+                </div>
+                <div class="dz-labels">
+                  <span id="dzNearPct">Near</span>
+                  <span id="dzMidPct">Mid</span>
+                  <span id="dzFarPct">Far</span>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-header">
+              <div class="panel-title">Environmental Water Optics</div>
+              <span class="panel-tag" id="turbidityIdxTag">--</span>
+            </div>
+            <div class="panel-body">
+              <div class="module-pending" id="waterPending">
+                <div class="spinner-ring"></div>
+                <span>Running Dark Channel Prior optical analysis…</span>
+              </div>
+
+              <div id="waterPanel" style="display:none;">
+                <div class="optics-kpi-grid">
+                  <div class="optics-kpi has-tip" data-tip="Estimated horizontal sightline derived from multi-block local contrast.">
+                    <div class="optics-kpi-lbl">Visibility</div>
+                    <div class="optics-kpi-val" id="visibilityVal">--<small>m</small></div>
+                  </div>
+                  <div class="optics-kpi has-tip" data-tip="Suspended particulate haze level measured via Dark Channel Prior.">
+                    <div class="optics-kpi-lbl">Turbidity</div>
+                    <div class="optics-kpi-val" id="turbidityLevel">--</div>
+                  </div>
+                  <div class="optics-kpi has-tip" data-tip="Inferred underwater optical regime from visibility, turbidity, and red-channel decay.">
+                    <div class="optics-kpi-lbl">Regime</div>
+                    <div class="optics-kpi-val" id="environmentType">--</div>
+                  </div>
+                </div>
+
+                <div class="turbidity-block">
+                  <div class="panel-title" style="font-size:0.7rem;margin-bottom:4px;">Turbidity Index</div>
+                  <div class="turbidity-gauge" id="turbidityGauge"></div>
+                  <div class="gauge-scale">
+                    <span>Clear (0.0)</span>
+                    <span>Moderate</span>
+                    <span>Severe (1.0)</span>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="panel-title" style="font-size:0.7rem;margin-bottom:10px;">Spectral Channel Attenuation</div>
+                  <div class="att-list">
+                    <div class="att-row">
+                      <span>Red</span>
+                      <div class="att-track"><div class="att-fill" id="attRed" style="background:var(--channel-r);width:0%"></div></div>
+                      <span id="attRedVal">--</span>
+                    </div>
+                    <div class="att-row">
+                      <span>Green</span>
+                      <div class="att-track"><div class="att-fill" id="attGreen" style="background:var(--channel-g);width:0%"></div></div>
+                      <span id="attGreenVal">--</span>
+                    </div>
+                    <div class="att-row">
+                      <span>Blue</span>
+                      <div class="att-track"><div class="att-fill" id="attBlue" style="background:var(--channel-b);width:0%"></div></div>
+                      <span id="attBlueVal">--</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <!-- ROW 4: AI Mission Brief (RAG + Agentic AI) & n8n Automation Dispatch -->
+        <article class="panel" id="agentBriefPanel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span>AI Mission Brief · Maritime RAG Analyst</span>
+              <span class="panel-tag" id="agentModeTag">Ready</span>
+            </div>
+            <div class="toolbar-actions">
+              <button type="button" class="btn btn-sm" id="btnGenerateBrief">Generate AI Brief</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btnDispatchN8n">Dispatch to n8n</button>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div id="agentBriefEmpty" style="color:var(--ink-2);font-size:0.86rem;">
+              Synthesizes detected marine/security classes, water optics, and Maritime RAG SOPs into an operational brief, ready to dispatch to your <strong>n8n</strong> workflow.
+            </div>
+            <div id="agentBriefContent" style="display:none;">
+              <p id="agentSummaryText" style="font-size:0.92rem;color:var(--ink-1);line-height:1.6;margin-bottom:14px;"></p>
+              <div class="diag-grid" style="gap:16px;">
+                <div>
+                  <div class="panel-title" style="font-size:0.7rem;margin-bottom:8px;">Ecological &amp; Optical Notes (RAG)</div>
+                  <div class="recommend-list" id="agentEcoList"></div>
+                </div>
+                <div>
+                  <div class="panel-title" style="font-size:0.7rem;margin-bottom:8px;">Operational Actions</div>
+                  <div class="recommend-list" id="agentOpsList"></div>
+                </div>
+              </div>
+              <div class="module-list" id="agentRagRefs" style="margin-top:14px;margin-bottom:0;"></div>
+            </div>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <!-- ═══════════ BATCH TAB ═══════════ -->
+    <section class="tab-content" id="batch-tab">
+      <div class="section-head">
+        <div>
+          <h2>Batch Restoration Queue</h2>
+          <p>Enhance a folder of underwater frames sequentially and inspect any result in the main console.</p>
+        </div>
+        <div id="batchActions" style="display:none;gap:8px;">
+          <button type="button" class="btn btn-primary btn-sm" id="btnDownloadAllBatch">Download All PNGs</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnClearBatch">Clear Queue</button>
+        </div>
+      </div>
+
+      <div class="batch-drop" id="batchDropZone">
+        <p style="color:var(--ink-2);margin-bottom:16px;">Drop multiple underwater images here or select files from disk</p>
+        <label for="batchFileInput" class="btn btn-primary">Select Multiple Images</label>
+        <input type="file" id="batchFileInput" accept="image/*" multiple hidden>
+      </div>
+
+      <div id="batchProgress" style="display:none;">
+        <div class="progress-header">
+          <span>Processing batch…</span>
+          <span id="progressText">0 / 0</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="progressFill" style="width:0%"></div>
+        </div>
+      </div>
+
+      <div class="media-grid" id="batchResults"></div>
+    </section>
+
+    <!-- ═══════════ GALLERY TAB ═══════════ -->
+    <section class="tab-content" id="gallery-tab">
+      <div class="section-head">
+        <div>
+          <h2>Saved Frame Gallery</h2>
+          <p>Persisted restorations saved from the Console. Click any frame to re-open full telemetry.</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnClearGallery">Clear Gallery</button>
+      </div>
+
+      <div class="media-grid" id="galleryGrid">
+        <div class="empty-state">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" width="40" height="40">
+            <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/>
+            <polyline points="21 15 16 10 5 21"/>
+          </svg>
+          <p>No saved frames yet. Analyse an image and click <strong>Save to Gallery</strong>.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══════════ SYSTEM DIAGNOSTICS TAB ═══════════ -->
+    <section class="tab-content" id="stats-tab">
+      <div class="section-head">
+        <div>
+          <h2>System Diagnostics</h2>
+          <p>Live model weights, hardware acceleration, session benchmarks, and pipeline architecture.</p>
+        </div>
+      </div>
+
+      <div class="diag-grid">
+        <article class="panel">
+          <div class="panel-header"><div class="panel-title">Model &amp; Runtime</div></div>
+          <div class="panel-body">
+            <div class="kv-list">
+              <div class="kv-row"><span>Restoration Network</span><span class="kv-val">ResNet34 U-Net (SMP)</span></div>
+              <div class="kv-row"><span>Trainable Parameters</span><span class="kv-val" id="paramCount">--</span></div>
+              <div class="kv-row"><span>Compute Device</span><span class="kv-val" id="deviceInfo">--</span></div>
+              <div class="kv-row"><span>Resource Profile</span><span class="kv-val" id="profileInfo">--</span></div>
+              <div class="kv-row"><span>Training Loss</span><span class="kv-val">L1 + SSIM + VGG + TV + DCP</span></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header"><div class="panel-title">Session Benchmarks</div></div>
+          <div class="panel-body">
+            <div class="kv-list">
+              <div class="kv-row"><span>Frames Processed</span><span class="kv-val" id="statsProcessed">0</span></div>
+              <div class="kv-row"><span>Mean PSNR</span><span class="kv-val" id="statsAvgPSNR">--</span></div>
+              <div class="kv-row"><span>Mean SSIM</span><span class="kv-val" id="statsAvgSSIM">--</span></div>
+              <div class="kv-row"><span>Mean UIQM</span><span class="kv-val" id="statsAvgUIQM">--</span></div>
+              <div class="kv-row"><span>Cumulative Latency</span><span class="kv-val" id="statsTotalTime">0.0s</span></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header"><div class="panel-title">Module Health</div></div>
+          <div class="panel-body">
+            <div class="module-list" id="modulePills">
+              <div class="module-pill warn"><span class="module-pill-dot"></span>Probing…</div>
+            </div>
+            <p style="font-size:0.84rem;color:var(--ink-2);line-height:1.6;">
+              Green modules are active on this instance. If a checkpoint is absent on a fresh cloud deploy, JalDrishti degrades gracefully to classical OpenCV restoration and heuristic depth so the UI never breaks.
+            </p>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header"><div class="panel-title">Architecture Summary</div></div>
+          <div class="panel-body">
+            <p style="font-size:0.86rem;color:var(--ink-2);line-height:1.7;">
+              JalDrishti pairs deep learning underwater color restoration with hybrid YOLOv8 target detection, MiDaS monocular depth topography, and Dark Channel Prior optical analysis. Designed for reproducible Docker deployment on Hugging Face Spaces, Render, Railway, or local GPU workstations.
+            </p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      <span>JalDrishti · Underwater Computer Vision &amp; Maritime Intelligence</span>
+      <span>ResNet34 U-Net · Hybrid YOLOv8 · MiDaS · Dark Channel Prior</span>
+    </footer>
+  </div>
+
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+
+  <script type="module">
+    import { initAnimation } from '/static/js/animation.js?v=20261221b';
+    import { initUI } from '/static/js/ui.js?v=20261221b';
+
+    document.addEventListener('DOMContentLoaded', () => {
+      initAnimation();
+      initUI();
+    });
+  </script>
+</body>
+</html>

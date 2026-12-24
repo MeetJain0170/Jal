@@ -1,0 +1,51 @@
+[
+  {
+    "id": "species-fish-pelagic",
+    "tags": ["fish", "marine fauna", "barracuda", "reef", "marine life"],
+    "title": "Pelagic & Reef Fish Ecology",
+    "category": "Marine Biology",
+    "guidance": "Presence of predatory or schooling fish indicates active trophic health. Maintain 2-3m non-intrusive observation distance; avoid sudden strobe flashes around large barracuda or jacks."
+  },
+  {
+    "id": "species-shark",
+    "tags": ["shark", "marine life"],
+    "title": "Elasmobranch (Shark) Proximity Protocol",
+    "category": "Marine Safety",
+    "guidance": "Sharks are ecological apex indicators, not automatic security threats. Log species trajectory, keep divers in tight horizontal formation, and avoid murky bait-fish zones."
+  },
+  {
+    "id": "species-benthic",
+    "tags": ["crab", "starfish", "sea urchin", "echinus", "sea cucumber", "holothurian", "scallop", "coral"],
+    "title": "Benthic Reef & Seabed Bio-Indicators",
+    "category": "Ecology",
+    "guidance": "Sea urchins (echinus) and sea cucumbers (holothurian) indicate benthic substrate health. Maintain neutral buoyancy >=1m above coral/urchin beds to prevent spine injury or reef siltation."
+  },
+  {
+    "id": "ops-diver",
+    "tags": ["diver", "person", "scuba"],
+    "title": "Subsea Diver Safety & Perimeter SOP",
+    "category": "Operations",
+    "guidance": "Verify buddy-pair status and surface marker buoy (SMB). When horizontal visibility drops below 5m or turbidity is High/Severe, enforce tether/line communication and abort solo sweeps."
+  },
+  {
+    "id": "debris-ghost-gear",
+    "tags": ["fishing net", "rope", "wreckage", "subsea pipe", "plastic bag", "bottle", "can", "cup", "marine debris"],
+    "title": "Ghost Gear & Subsea Debris Mitigation",
+    "category": "Environmental",
+    "guidance": "Abandoned fishing nets and ropes pose severe entanglement hazards to divers and marine fauna. Geo-tag debris coordinates for ROV/recovery crew extraction; avoid cutting taut lines without buoyancy control."
+  },
+  {
+    "id": "sec-uxo-mine",
+    "tags": ["naval mine", "torpedo", "submarine", "weapon", "hull damage", "security threat"],
+    "title": "High-Threat UXO & Submersible Escalation SOP",
+    "category": "Security",
+    "guidance": "Immediate standoff perimeter (>=150m) for suspected naval mines, torpedoes, or unauthorized submersibles. Halt diver operations, notify Port Security / EOD command, and trigger automated n8n Red Alert dispatch."
+  },
+  {
+    "id": "optics-turbidity",
+    "tags": ["turbidity", "visibility", "deep sea", "shallow coastal", "highly turbid", "cavern"],
+    "title": "Underwater Optical & Sensor Advisory",
+    "category": "Water Optics",
+    "guidance": "Red-channel attenuation >70% indicates significant depth or particulate absorption. Rely on U-Net + Ancuti restored frames for human review and cross-check MiDaS depth zones before ROV navigation."
+  }
+]

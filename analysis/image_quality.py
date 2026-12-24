@@ -69,16 +69,26 @@ def compute_uciqe(img: np.ndarray) -> float:
     Underwater Color Image Quality Evaluation (Yang 2015).
     img : HxWx3 float32 in [0, 1].
     Higher is better; range roughly 0..1.
+    Vectorized NumPy implementation (~1000x faster than per-pixel colorsys loop).
     """
-    import colorsys
-    r_f = img[:,:,0].flatten()
-    g_f = img[:,:,1].flatten()
-    b_f = img[:,:,2].flatten()
-    sats = np.zeros(len(r_f)); lums = np.zeros(len(r_f))
-    for i in range(len(r_f)):
-        _, s, l = colorsys.rgb_to_hls(float(r_f[i]), float(g_f[i]), float(b_f[i]))
-        sats[i] = s; lums[i] = l
-    return float(0.4680*sats.std() + 0.2745*(lums.max()-lums.min()) + 0.2576*sats.mean())
+    r = img[:, :, 0]
+    g = img[:, :, 1]
+    b = img[:, :, 2]
+
+    maxc = np.maximum(np.maximum(r, g), b)
+    minc = np.minimum(np.minimum(r, g), b)
+    lums = 0.5 * (minc + maxc)
+    delta = maxc - minc
+
+    denom = np.where(lums <= 0.5, maxc + minc, 2.0 - maxc - minc)
+    sats = np.where(delta > 1e-8, delta / np.maximum(denom, 1e-8), 0.0)
+    sats = np.clip(sats, 0.0, 1.0)
+
+    return float(
+        0.4680 * float(sats.std())
+        + 0.2745 * float(lums.max() - lums.min())
+        + 0.2576 * float(sats.mean())
+    )
 
 
 def compute_eps(enh: np.ndarray, orig: np.ndarray) -> float:

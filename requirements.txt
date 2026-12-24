@@ -1,43 +1,42 @@
-# JalDrishti — Maritime Security Vision System
-# ─────────────────────────────────────────────
-# All packages are required for full Docker deployment.
-# For local dev you may skip lightning/tensorboard/segmentation-models-pytorch.
+# JalDrishti runtime dependencies
+# GPU users: install CUDA-enabled PyTorch first from https://pytorch.org/get-started/locally/
 
-# ── Core ──────────────────────────────────────────────────────────────────────
-# NOTE (Windows/GPU): install CUDA-enabled PyTorch from the official PyTorch index URL.
-# If you `pip install torch` without the index URL you may end up with a CPU-only build
-# (e.g. torch==...+cpu) and YOLO training will run on CPU.
-# See: https://pytorch.org/get-started/locally/
-#
-# Example (PowerShell, CUDA 12.4 wheels):
-#   pip uninstall -y torch torchvision torchaudio
-#   pip install --index-url https://download.pytorch.org/whl/cu124 torch torchvision torchaudio
-#
-# Keep these unpinned here so your environment chooses the right wheel via the index-url.
-torch
-torchvision
-numpy>=1.24.0,<2.0.0          # numpy 2.x breaks torch 2.x C extensions
+# Core ML & Numerics
+torch>=2.1.0
+torchvision>=0.16.0
+numpy>=1.24.0
 Pillow>=10.0.0
 scikit-image>=0.21.0
 scipy>=1.11.0
 matplotlib>=3.7.0
+segmentation-models-pytorch>=0.3.3
 
-# ── Web API ───────────────────────────────────────────────────────────────────
+# Web API & Production Server
 flask>=3.0.0
 flask-cors>=4.0.0
+gunicorn>=22.0.0
+python-dotenv>=1.0.0
 
-# ── Object Detection ──────────────────────────────────────────────────────────
-ultralytics>=8.0.0
+# Detection & Instance Segmentation (YOLOE-11-Seg)
+ultralytics>=8.3.0
+git+https://github.com/ultralytics/CLIP.git
 
-# ── Depth Estimation (MiDaS uses timm) ───────────────────────────────────────
-timm>=0.9.0
+# Stage 2 Specialist Species Classifier (DFN2B-CLIP + BioCLIP)
+open-clip-torch>=2.31.0
+transformers>=4.45.0
+sentencepiece>=0.2.0
+protobuf>=4.25.0
 
-# ── Computer Vision ───────────────────────────────────────────────────────────
-# Use headless variant in Docker — no GUI/display deps required
+# Optional Gemini 2.5 Flash Species Segmentation & RAG Agent
+google-genai>=1.0.0
+
+# Depth Estimation (MiDaS uses timm)
+timm>=1.0.15
+
+# Computer Vision
 opencv-python-headless>=4.8.0
 
-# ── Training Infrastructure ───────────────────────────────────────────────────
-lightning>=2.1.0
-torchmetrics>=1.2.0
-segmentation-models-pytorch>=0.3.3
-tensorboard>=2.14.0
+# Optional training-only packages (uncomment if running train/train.py):
+# lightning>=2.1.0
+# torchmetrics>=1.2.0
+# tensorboard>=2.14.0

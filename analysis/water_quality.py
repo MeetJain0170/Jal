@@ -36,9 +36,9 @@ def estimate_turbidity(img):
         level = "Severe"
 
     return {
-        "turbidity_index": round(haze, 4),
+        "turbidity_index": round(float(haze), 4),
         "turbidity_level": level,
-        "haze_density": round(haze, 4),
+        "haze_density": round(float(haze), 4),
     }
 
 
@@ -69,9 +69,9 @@ def estimate_visibility(img):
     visibility = int(np.clip(visibility, 1, 40))
 
     return {
-        "visibility_range_meters": visibility,
-        "contrast_loss": round(contrast_loss, 4),
-        "mean_contrast": round(mean_contrast, 4),
+        "visibility_range_meters": int(visibility),
+        "contrast_loss": round(float(contrast_loss), 4),
+        "mean_contrast": round(float(mean_contrast), 4),
     }
 
 
@@ -80,13 +80,13 @@ def estimate_visibility(img):
 # ------------------------------------------------------------------------------
 
 def estimate_color_attenuation(img):
-    r, g, b = img[:,:,0].mean(), img[:,:,1].mean(), img[:,:,2].mean()
+    r, g, b = float(img[:, :, 0].mean()), float(img[:, :, 1].mean()), float(img[:, :, 2].mean())
     ref = max(r, g, b, 1e-5)
 
     return {
-        "red": round(1 - r/ref, 4),
-        "green": round(1 - g/ref, 4),
-        "blue": round(1 - b/ref, 4),
+        "red": round(float(1.0 - r / ref), 4),
+        "green": round(float(1.0 - g / ref), 4),
+        "blue": round(float(1.0 - b / ref), 4),
     }
 
 

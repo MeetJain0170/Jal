@@ -1,0 +1,49 @@
+services:
+  jaldrishti:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        PRELOAD_MIDAS: "true"
+    image: jaldrishti:latest
+    container_name: jaldrishti
+    ports:
+      - "${PORT:-5500}:5500"
+    environment:
+      PORT: "5500"
+      JALDRISHTI_PROFILE: "${JALDRISHTI_PROFILE:-balanced}"
+      DETECTION_MODE: "${DETECTION_MODE:-marine_clean}"
+      ENABLE_MIDAS: "${ENABLE_MIDAS:-true}"
+      MODEL_URL: "${MODEL_URL:-}"
+      N8N_WEBHOOK_URL: "${N8N_WEBHOOK_URL:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+    volumes:
+      - jaldrishti_gallery:/app/outputs/gallery
+      - jaldrishti_hf_cache:/app/.cache/huggingface
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5500/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+  # Optional n8n automation engine: `docker compose --profile automation up`
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: jaldrishti-n8n
+    profiles: ["automation"]
+    ports:
+      - "${N8N_PORT:-5678}:5678"
+    environment:
+      N8N_HOST: "localhost"
+      N8N_PORT: "5678"
+      WEBHOOK_URL: "http://localhost:5678/"
+    volumes:
+      - jaldrishti_n8n:/home/node/.n8n
+    restart: unless-stopped
+
+volumes:
+  jaldrishti_gallery:
+  jaldrishti_hf_cache:
+  jaldrishti_n8n:

@@ -1,8 +1,10 @@
 # Git
 .git
 .gitignore
+.gitattributes
 
 # Python caching
+.cache/
 __pycache__/
 *.py[cod]
 *$py.class
@@ -15,15 +17,30 @@ venv/
 env/
 ENV/
 
-# PyTorch Lightning & Weights
+# Local data & training artifacts (not needed at inference time)
+data/
+detect/
+pipeline/
 lightning_logs/
-outputs/
-*.pt
-*.pth
+outputs/results/
+outputs/logs/
+outputs/videos/
+outputs/gallery/
+outputs/checkpoints/checkpoint_epoch_*.pth
+outputs/checkpoints/best_model.ckpt
 
-# IDE
+# Unused / stray weights (keep best_model.pth & trained marine best.pt if present)
+runs/marine/v1/weights/epoch*.pt
+runs/marine/v1/weights/last.pt
+runs/marine/v1/weights/best.onnx
+runs/marine/v1/eval/
+static/best_model*
+*.pt
+!yoloe-11m-seg.pt
+!yoloe-11s-seg-pf.pt
+
+# IDE & OS
 .vscode/
 .idea/
-
-# Local data cache
-data/
+.DS_Store
+Thumbs.db

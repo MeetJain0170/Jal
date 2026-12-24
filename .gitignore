@@ -1,22 +1,42 @@
+# Python
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+env/
+
+# Environment
+.env
 useless
-data
-# Keep generic training artifacts out of Git.
+
+# Datasets (reproducible via pipeline/ or Kaggle UIEB)
+data/
+
+# Training & runtime artifacts
 runs/
+detect/
 outputs/logs/
 outputs/results/
 outputs/videos/
 outputs/gallery/
 outputs/checkpoints/checkpoint_epoch_*.pth
+outputs/checkpoints/best_model.ckpt
+static/best_model*
 
-# ── Ultralytics / YOLO artifacts ─────────────────────────────────────────────
-# Ultralytics caches / outputs
+# Ultralytics / YOLO exports & caches
+.cache/
 *.engine
-
 *.torchscript
+*.ts
 *.tflite
 *.mlpackage
-
-# Dataset caches created by Ultralytics
+yoloe-*.pt
 **/*.cache
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

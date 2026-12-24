@@ -1,0 +1,83 @@
+{
+  "name": "JalDrishti Maritime Alert & RAG Dispatcher",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "jaldrishti-alert",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "JalDrishti Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.alert_level }}",
+                    "rightValue": "Red",
+                    "operator": { "type": "string", "operation": "equals" }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Red Alert"
+            },
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.alert_level }}",
+                    "rightValue": "Yellow",
+                    "operator": { "type": "string", "operation": "equals" }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Yellow Caution"
+            }
+          ]
+        },
+        "options": { "fallbackOutput": "extra" }
+      },
+      "id": "alert-router",
+      "name": "Route by Alert Level",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'dispatched', alert_level: $json.body.alert_level, detections: $json.body.detection_count, timestamp: $now } }}"
+      },
+      "id": "respond-ok",
+      "name": "Acknowledge JalDrishti",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [760, 300]
+    }
+  ],
+  "connections": {
+    "JalDrishti Webhook": {
+      "main": [[{ "node": "Route by Alert Level", "type": "main", "index": 0 }]]
+    },
+    "Route by Alert Level": {
+      "main": [
+        [{ "node": "Acknowledge JalDrishti", "type": "main", "index": 0 }],
+        [{ "node": "Acknowledge JalDrishti", "type": "main", "index": 0 }],
+        [{ "node": "Acknowledge JalDrishti", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}

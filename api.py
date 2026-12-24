@@ -17,7 +17,7 @@ import cv2
 
 import config
 from train.model import UNet, count_parameters
-from enhance import enhance_image, enhance_opencv, calculate_metrics_full
+from enhance import enhance_image, enhance_opencv, enhance_best, calculate_metrics_full
 from model_loader import load_model as _shared_load_model
 
 from analysis.water_quality import analyze_water_quality
@@ -29,11 +29,11 @@ from analysis.threat_analysis import compute_threat_score
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("JalAPI")
 
-torch.set_num_threads(1)
+torch.set_num_threads(min(4, max(1, (os.cpu_count() or 2) // 2)))
 
 app = Flask(__name__, static_folder="static")
 CORS(app)
-DETECTOR_REVISION = "detector-2026-04-21-r4"
+DETECTOR_REVISION = "v6-yoloe-siglip2-bioclip"
 
 _MODEL: UNet | None = None
 _DETECTOR_CACHE = {}
@@ -149,7 +149,7 @@ def enhancement_stats(orig, enhanced):
 
 def _looks_over_stylized(orig_np, candidate_np, opencv_np):
     """
-    Reject enhancement outputs that are unnaturally dark or heavily color-shifted.
+    Reject enhancement outputs that are unnaturally dark or wildly color-shifted.
     """
     mean_orig = float(np.mean(orig_np))
     mean_cand = float(np.mean(candidate_np))
@@ -158,10 +158,8 @@ def _looks_over_stylized(orig_np, candidate_np, opencv_np):
     cand_delta = float(np.mean(np.abs(candidate_np.astype(np.float32) - orig_np.astype(np.float32))))
     op_delta = float(np.mean(np.abs(opencv_np.astype(np.float32) - orig_np.astype(np.float32))))
 
-    # Candidate should not be dramatically darker than input.
-    too_dark = bright_ratio < 0.80
-    # Candidate should not diverge wildly more than stable classical baseline.
-    too_shifted = cand_delta > max(40.0, op_delta * 1.35)
+    too_dark = bright_ratio < 0.65
+    too_shifted = cand_delta > max(68.0, op_delta * 1.65)
     return too_dark or too_shifted
 
 
@@ -421,49 +419,58 @@ def _augment_marine_recall(detector, infer_np, detections):
     return merged
 
 
+_WORLD_AUGMENTER = None
+
+
 def _augment_world_marine(infer_np, detections, *, only_when_empty: bool = True):
     """
-    Secondary marine recall using YOLO-World when fish count is too low but
-    the scene clearly contains marine activity.
+    Secondary open-vocabulary recall using YOLO-World for expanded marine,
+    debris, and security classes when primary detections are sparse.
     """
+    global _WORLD_AUGMENTER
     marine_now = [d for d in detections if d.get("category") == "Marine Life"]
-    if len(marine_now) >= 4:
+    if len(marine_now) >= 6:
         return detections
     if only_when_empty and len(marine_now) > 0:
         return detections
 
     try:
-        from detection.simple_detector import MaritimeDetector
-        world = MaritimeDetector(
-            weights="yolov8l-worldv2.pt",
-            conf_thresh=0.02,
-            iou_thresh=0.45,
-            img_size=min(1280, config.YOLO_IMG_SIZE),
-        )
-        extra = world.detect(infer_np)
+        if _WORLD_AUGMENTER is None:
+            from detection.simple_detector import MaritimeDetector
+            _WORLD_AUGMENTER = MaritimeDetector(
+                weights="yolov8l-worldv2.pt" if os.path.exists("yolov8l-worldv2.pt") else "yolov8s-world.pt",
+                conf_thresh=0.05,
+                iou_thresh=0.45,
+                img_size=min(960, config.YOLO_IMG_SIZE),
+            )
+        extra = _WORLD_AUGMENTER.detect(infer_np)
     except Exception:
         return detections
 
+    allowed = {
+        "fish", "ray", "shark", "sea turtle", "jellyfish", "octopus",
+        "dolphin", "whale", "coral", "eel", "marine animal", "animal other",
+        "submarine", "naval mine", "torpedo", "wreckage", "surface vessel",
+    }
     merged = list(detections)
     added = 0
     for d in sorted(extra, key=lambda x: float(x.get("confidence", 0.0)), reverse=True):
         lbl = (d.get("display_class") or "").lower()
-        if lbl not in {"fish", "ray", "shark", "marine animal", "animal other", "eel"}:
+        if lbl not in allowed:
             continue
         x1, y1, x2, y2 = d.get("bbox", [0, 0, 0, 0])
         area = max(0.0, (x2 - x1) * (y2 - y1))
         area_ratio = area / max(1.0, float(infer_np.shape[0] * infer_np.shape[1]))
-        if float(d.get("confidence", 0.0)) < 0.20 or area < 900:
+        if float(d.get("confidence", 0.0)) < 0.10 or area < 220:
             continue
-        if area_ratio > 0.30 and float(d.get("confidence", 0.0)) < 0.82:
+        if area_ratio > 0.35 and float(d.get("confidence", 0.0)) < 0.78:
             continue
-        if any(_iou_xyxy(d.get("bbox", [0, 0, 0, 0]), e.get("bbox", [0, 0, 0, 0])) > 0.58 for e in merged):
+        if any(_iou_xyxy(d.get("bbox", [0, 0, 0, 0]), e.get("bbox", [0, 0, 0, 0])) > 0.52 for e in merged):
             continue
         d = dict(d)
-        d["category"] = "Marine Life"
         d["source"] = "api_world_marine"
         if d.get("display_class") == "Animal Other":
-            d["display_class"] = "Marine Animal"
+            d["display_class"] = "Marine Fauna"
         merged.append(d)
         added += 1
         if added >= 12:
@@ -484,19 +491,30 @@ def _scene_postprocess(infer_np, detections):
     h, w = infer_np.shape[:2]
     img_area = max(1.0, float(h * w))
 
-    # 1) Sort by confidence and dedupe near-identical boxes.
+    # 1) Sort by confidence and dedupe overlapping/contained boxes across sources.
     ordered = sorted(detections, key=lambda x: float(x.get("confidence", 0.0)), reverse=True)
     dedup = []
     for d in ordered:
         db = d.get("bbox", [0, 0, 0, 0])
+        dx1, dy1, dx2, dy2 = [float(v) for v in db]
+        da = max(1e-6, (dx2 - dx1) * (dy2 - dy1))
         same = False
         for k in dedup:
             kb = k.get("bbox", [0, 0, 0, 0])
-            if _iou_xyxy(db, kb) > 0.65:
-                same_label = (d.get("display_class") == k.get("display_class")) or (d.get("category") == k.get("category"))
-                if same_label:
-                    same = True
-                    break
+            kx1, ky1, kx2, ky2 = [float(v) for v in kb]
+            ka = max(1e-6, (kx2 - kx1) * (ky2 - ky1))
+            ix1, iy1 = max(dx1, kx1), max(dy1, ky1)
+            ix2, iy2 = min(dx2, kx2), min(dy2, ky2)
+            inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+            contain = inter / min(da, ka)
+            iou = _iou_xyxy(db, kb)
+            same_cat = (d.get("display_class") == k.get("display_class")) or (d.get("category") == k.get("category"))
+            # Only use containment suppression when `d` is the smaller/same-sized fragment
+            # inside `k` (never drop a huge mother whale because a smaller calf sits in its bbox corner!)
+            d_is_smaller = da <= ka * 1.15
+            if (iou > 0.38 and same_cat) or (d_is_smaller and contain > 0.68 and same_cat) or (iou > 0.45):
+                same = True
+                break
         if not same:
             dedup.append(d)
 
@@ -528,50 +546,14 @@ def _scene_postprocess(infer_np, detections):
                 continue
 
         # 3) Common reef false-positive: tiny fish labeled as Shark.
-        if lbl == "shark" and area_ratio < 0.02 and aspect < 2.2 and conf < 0.75:
+        if lbl == "shark" and area_ratio < 0.015 and aspect < 2.2 and conf < 0.75:
             item["display_class"] = "Fish"
             item["class"] = "fish"
             item["category"] = "Marine Life"
 
-        # 3b) Hard sanity: fish-like boxes should not occupy huge frame area
-        # unless confidence is very strong.
-        if item.get("category") == "Marine Life" and lbl in {"fish", "tropical fish", "marine animal", "animal other", "eel"}:
-            if area_ratio > 0.30 and conf < 0.82:
-                continue
-            # Normalize ambiguous marine labels to fish for cleaner UX.
-            if lbl in {"animal other", "marine animal", "tropical fish", "eel"}:
-                item["display_class"] = "Fish"
-                item["class"] = "fish"
-                item["category"] = "Marine Life"
-
-        # 4) Promote very large marine body to Sea Turtle in diver scenes.
-        if diver_present and item.get("category") == "Marine Life":
-            if area_ratio > 0.11 and 0.7 <= aspect <= 2.6 and conf >= 0.12:
-                item["display_class"] = "Sea Turtle"
-                item["class"] = "sea_turtle"
-                item["category"] = "Marine Life"
-
-        # 5) Diver false-positive guard: turtle/large fauna often gets tagged as
-        # diver when the shell/flippers dominate a horizontal box.
-        if item.get("category") == "Diver" or item.get("display_class") == "Diver":
-            overlap_marine = 0.0
-            ib = item.get("bbox", [0, 0, 0, 0])
-            for m in dedup:
-                if m is item:
-                    continue
-                if m.get("category") != "Marine Life":
-                    continue
-                overlap_marine = max(overlap_marine, _iou_xyxy(ib, m.get("bbox", [0, 0, 0, 0])))
-            # Re-label to Sea Turtle when diver box is broad and marine-overlapping.
-            if (
-                marine_count >= 2
-                and aspect > 1.15
-                and area_ratio > 0.018
-                and overlap_marine > 0.18
-            ):
-                item["display_class"] = "Sea Turtle"
-                item["class"] = "sea_turtle"
-                item["category"] = "Marine Life"
+        if item.get("category") == "Marine Life":
+            if lbl in {"animal other", "marine animal", "tropical fish"}:
+                item["display_class"] = "Fish" if lbl == "tropical fish" else item["display_class"]
 
         cleaned.append(item)
 
@@ -580,28 +562,139 @@ def _scene_postprocess(infer_np, detections):
     return cleaned[:40]
 
 
+def _shadow_boost(img_rgb: np.ndarray) -> np.ndarray:
+    """
+    Lift dark shadows / cavern silhouettes with gentle gamma + local CLAHE
+    so dark-bodied fish against dark rocks are visible to YOLO.
+    """
+    inv_gamma = 1.0 / 1.48
+    table = np.array([((i / 255.0) ** inv_gamma) * 255.0 for i in range(256)], dtype=np.uint8)
+    lifted = cv2.LUT(img_rgb, table)
+    lab = cv2.cvtColor(lifted, cv2.COLOR_RGB2LAB)
+    l, a, b = cv2.split(lab)
+    l = cv2.createCLAHE(clipLimit=2.4, tileGridSize=(8, 8)).apply(l)
+    return cv2.cvtColor(cv2.merge([l, a, b]), cv2.COLOR_LAB2RGB)
+
+
+def _augment_shadow_recall(detector, infer_np, detections):
+    """
+    Run a shadow-lifted pass on the primary marine detector to catch dark
+    silhouettes in low-contrast regions (e.g., caves, rocks, murky shadows).
+    """
+    if detector is None:
+        return detections
+    marine_det = getattr(detector, "marine_detector", detector)
+    if marine_det is None or not hasattr(marine_det, "detect"):
+        return detections
+
+    try:
+        boosted = _shadow_boost(infer_np)
+        extra = marine_det.detect(boosted)
+    except Exception:
+        return detections
+
+    h, w = infer_np.shape[:2]
+    img_area = max(1.0, float(h * w))
+    merged = list(detections)
+    for d in sorted(extra, key=lambda x: float(x.get("confidence", 0.0)), reverse=True):
+        conf = float(d.get("confidence", 0.0))
+        if conf < 0.14:
+            continue
+        box = d.get("bbox", [0, 0, 0, 0])
+        area_ratio = max(0.0, (box[2] - box[0]) * (box[3] - box[1])) / img_area
+        if area_ratio < 0.0005 or (area_ratio > 0.35 and conf < 0.78):
+            continue
+        if any(_iou_xyxy(box, m.get("bbox", [0, 0, 0, 0])) > 0.45 for m in merged):
+            continue
+        item = dict(d)
+        item["source"] = "shadow_recall"
+        merged.append(item)
+    return merged
+
+
 def _strict_marine_filter(detections):
     """
-    Keep only diver + fish/shark marine outputs in strict mode.
-    Suppresses noisy classes like Net/Underwater Structure for now.
+    Normalize all supported marine life, diver, vessel, debris, and threat
+    classes into clean display names and categories.
     """
+    CLASS_DISPLAY_MAP = {
+        "fish": ("Fish", "fish", "Marine Life"),
+        "animal_other": ("Marine Fauna", "marine_animal", "Marine Life"),
+        "animal other": ("Marine Fauna", "marine_animal", "Marine Life"),
+        "marine animal": ("Marine Fauna", "marine_animal", "Marine Life"),
+        "shark": ("Shark", "shark", "Marine Life"),
+        "ray": ("Ray", "ray", "Marine Life"),
+        "sea turtle": ("Sea Turtle", "sea_turtle", "Marine Life"),
+        "turtle": ("Sea Turtle", "sea_turtle", "Marine Life"),
+        "whale": ("Whale", "whale", "Marine Life"),
+        "dolphin": ("Dolphin", "dolphin", "Marine Life"),
+        "jellyfish": ("Jellyfish", "jellyfish", "Marine Life"),
+        "octopus": ("Octopus", "octopus", "Marine Life"),
+        "crab": ("Crab", "crab", "Marine Life"),
+        "starfish": ("Starfish", "starfish", "Marine Life"),
+        "eel": ("Eel", "eel", "Marine Life"),
+        "echinus": ("Sea Urchin", "echinus", "Marine Life"),
+        "sea urchin": ("Sea Urchin", "echinus", "Marine Life"),
+        "holothurian": ("Sea Cucumber", "holothurian", "Marine Life"),
+        "sea cucumber": ("Sea Cucumber", "holothurian", "Marine Life"),
+        "scallop": ("Scallop", "scallop", "Marine Life"),
+        "coral": ("Coral", "coral", "Marine Life"),
+        "trash_net": ("Fishing Net", "trash_net", "Marine Debris"),
+        "fishing net": ("Fishing Net", "trash_net", "Marine Debris"),
+        "net": ("Fishing Net", "trash_net", "Marine Debris"),
+        "trash_rope": ("Rope", "trash_rope", "Marine Debris"),
+        "rope": ("Rope", "trash_rope", "Marine Debris"),
+        "trash_pipe": ("Subsea Pipe", "trash_pipe", "Marine Debris"),
+        "pipe": ("Subsea Pipe", "trash_pipe", "Marine Debris"),
+        "trash_wreckage": ("Wreckage", "trash_wreckage", "Marine Debris"),
+        "wreckage": ("Wreckage", "trash_wreckage", "Marine Debris"),
+        "trash_bag": ("Plastic Bag", "trash_bag", "Marine Debris"),
+        "bag": ("Plastic Bag", "trash_bag", "Marine Debris"),
+        "trash_bottle": ("Bottle", "trash_bottle", "Marine Debris"),
+        "bottle": ("Bottle", "trash_bottle", "Marine Debris"),
+        "trash_can": ("Can", "trash_can", "Marine Debris"),
+        "can": ("Can", "trash_can", "Marine Debris"),
+        "trash_cup": ("Cup", "trash_cup", "Marine Debris"),
+        "cup": ("Cup", "trash_cup", "Marine Debris"),
+        "trash_other": ("Marine Debris", "trash_other", "Marine Debris"),
+        "debris": ("Marine Debris", "debris", "Marine Debris"),
+        "marine debris": ("Marine Debris", "debris", "Marine Debris"),
+        "surface vessel": ("Surface Vessel", "vessel", "Surface Vessel"),
+        "boat": ("Surface Vessel", "boat", "Surface Vessel"),
+        "ship": ("Surface Vessel", "ship", "Surface Vessel"),
+        "naval mine": ("Naval Mine", "naval_mine", "Security Threat"),
+        "submarine": ("Submarine", "submarine", "Security Threat"),
+        "torpedo": ("Torpedo", "torpedo", "Security Threat"),
+        "weapon": ("Weapon", "weapon", "Security Threat"),
+    }
+
     out = []
     for d in detections:
-        cls = (d.get("display_class") or "").lower().strip()
+        if d.get("source") in {"yoloe_seg", "gemini_seg"}:
+            out.append(d)
+            continue
+        cls = (d.get("display_class") or d.get("class") or "").lower().strip().replace("_", " ")
+        raw_cls = (d.get("class") or "").lower().strip()
         cat = (d.get("category") or "").strip()
 
         if cls == "diver" or cat == "Diver":
-            out.append(d)
-            continue
-
-        if cls in {"fish", "shark", "ray", "sea turtle", "whale", "dolphin", "jellyfish", "octopus"}:
             nd = dict(d)
-            if cls not in {"shark", "ray", "sea turtle", "whale", "dolphin", "jellyfish", "octopus"}:
-                nd["display_class"] = "Fish"
-                nd["class"] = "fish"
-            nd["category"] = "Marine Life"
+            nd["display_class"] = "Diver"
+            nd["class"] = "diver"
+            nd["category"] = "Diver"
             out.append(nd)
             continue
+
+        mapped = CLASS_DISPLAY_MAP.get(raw_cls) or CLASS_DISPLAY_MAP.get(cls)
+        if mapped:
+            disp, slug, norm_cat = mapped
+            nd = dict(d)
+            nd["display_class"] = disp
+            nd["class"] = slug
+            nd["category"] = norm_cat
+            out.append(nd)
+        elif cat in {"Security Threat", "Surface Vessel", "Marine Life", "Marine Debris", "Equipment"}:
+            out.append(d)
 
     return out
 
@@ -631,59 +724,28 @@ def enhance():
         orig_np = np.array(img)
         model = _load_model()
 
-        fast_mode = request.form.get("fast", "false").lower() == "true"
-
-        if model is None:
-            logger.warning("Enhancement model unavailable, using OpenCV fallback output.")
-            enhanced_hybrid = enhance_opencv(img)
-            model_fallback = True
-        else:
-            enhanced_hybrid = enhance_image(model, img, use_hybrid=not fast_mode)
-            model_fallback = False
-
-        enhanced_op = enhance_opencv(img)
-
-        # If model output looks visually unstable, snap to classical result.
-        if not model_fallback:
-            enh_np_check = np.array(enhanced_hybrid)
-            op_np_check = np.array(enhanced_op)
-            if _looks_over_stylized(orig_np, enh_np_check, op_np_check):
-                logger.warning("Hybrid output over-stylized; falling back to OpenCV enhancement.")
-                enhanced_hybrid = enhanced_op
-                model_fallback = True
-            else:
-                # Keep hybrid distinct from OpenCV while still preventing harsh casts.
-                # Use a light stabilization blend only when needed.
-                delta_vs_op = float(np.mean(np.abs(
-                    enh_np_check.astype(np.float32) - op_np_check.astype(np.float32)
-                )))
-                # Only blend if hybrid drifts too far from classical baseline.
-                if delta_vs_op > 26.0:
-                    blended = cv2.addWeighted(
-                        op_np_check, 0.35,
-                        enh_np_check, 0.65,
-                        0.0
-                    )
-                    enhanced_hybrid = Image.fromarray(blended.astype(np.uint8))
-
-            # Final tone harmonization for more natural underwater color.
-            enhanced_hybrid = Image.fromarray(
-                _tone_balance_hybrid(orig_np, np.array(enhanced_hybrid))
-            )
-
-        enh_np = np.array(enhanced_hybrid)
+        result = enhance_best(
+            model,
+            img,
+            max_side=getattr(config, "MAX_ENHANCE_SIDE", 1280),
+        )
+        best_img = result["best_image"]
+        best_b64 = _pil_to_b64(best_img)
+        metrics = result["metrics"]
+        stats = enhancement_stats(orig_np, np.array(best_img))
         elapsed = round(time.perf_counter() - t0, 3)
 
-        metrics = calculate_metrics_full(img, enhanced_hybrid)
-        stats = enhancement_stats(orig_np, enh_np)
-
-        w, h = img.size  # PIL size is (width, height)
+        w, h = img.size
 
         return jsonify({
             "success": True,
-            "enhanced_image_hybrid": _pil_to_b64(enhanced_hybrid),
-            "enhanced_image_opencv": _pil_to_b64(enhanced_op),
-            "enhancement_fallback": model_fallback,
+            "enhanced_image": best_b64,
+            "enhanced_image_hybrid": best_b64,   # backward-compat alias
+            "enhanced_image_opencv": best_b64,   # backward-compat alias
+            "winner_engine": result["winner_engine"],
+            "winner_label": result["winner_label"],
+            "evaluation": result["evaluation"],
+            "enhancement_fallback": result["winner_engine"] == "ancuti_pyramid",
             "processing_time": elapsed,
             "size": f"{w}×{h}",
             "psnr":  metrics["psnr"],
@@ -739,58 +801,48 @@ def detect():
         enable_structure_rescue = False if detection_mode == "marine_clean" else bool(getattr(config, "ENABLE_STRUCTURE_RESCUE", False))
 
         detect_profile = request.form.get("detection_profile", getattr(config, "DETECTION_PROFILE", "full"))
-        detector = _load_detector(profile=detect_profile)
-        if detector is None:
-            return jsonify({"error": "YOLO unavailable"}), 200
+        deep_species = request.form.get("deep_species", "false").strip().lower() in {"1", "true", "yes"}
+        detections = []
+        annotated = None
+        engine_used = "yoloe_v6"
 
-        try:
-            detections, annotated = detector.detect_and_annotate(
-                infer_np,
-                original_img=infer_np
-            )
-        except Exception as det_err:
-            logger.warning(f"Primary detector failed, trying fallback model: {det_err}")
-            from detection.yolo_detector import get_detector
-            fallback = get_detector(
-                weights="yolov8s-worldv2.pt",
-                conf_thresh=max(0.08, config.YOLO_CONF_THRESH),
-                iou_thresh=config.YOLO_IOU_THRESH,
-                img_size=min(1280, config.YOLO_IMG_SIZE),
-                tta=False,
-                multi_scale=True,
-            )
-            detections, annotated = fallback.detect_and_annotate(
-                infer_np,
-                original_img=infer_np
-            )
+        # JalDrishti v6 2-Stage Video-Ready Pipeline:
+        #   Stage 1: YOLOE-11m-Seg + Prompt-Free YOLOE-11s-Seg-PF pixel mask proposals
+        #   Stage 2: SigLIP-2 Domain/Distractor Gate + BioCLIP Marine Species Specialist
+        #            (+ Optional Gemini 2.5 Flash High-Precision Boost)
+        from detection.pipeline import get_detection_pipeline
+        pipeline = get_detection_pipeline()
+        detections, engine_used = pipeline.detect_frame(
+            infer_np,
+            raw_rgb=original_np,
+            deep_species=deep_species,
+            fallback_detector=None,
+        )
 
-        # Final fallback: if still weak, run a permissive world-model pass
-        # tuned for marine fauna (ray, fish, turtle, shark).
-        if not _has_meaningful_detections(detections, infer_np):
-            from detection.simple_detector import MaritimeDetector
-            soft = MaritimeDetector(
-                weights="yolov8l-worldv2.pt",
-                conf_thresh=0.03,
-                iou_thresh=0.45,
-                img_size=min(1280, config.YOLO_IMG_SIZE),
-            )
-            detections, annotated = soft.detect_and_annotate(
-                infer_np,
-                original_img=infer_np
-            )
-        if not _has_meaningful_detections(detections, infer_np):
-            detections, annotated = _fallback_marine_detection(infer_np, infer_np)
+        # Fallback to custom HybridDetector ONLY if Stage 1+2 returned zero objects
+        if not detections:
+            detector = _load_detector(profile=detect_profile)
+            if detector is not None:
+                try:
+                    fb_dets, fb_engine = pipeline.detect_frame(
+                        infer_np,
+                        raw_rgb=original_np,
+                        deep_species=False,
+                        fallback_detector=detector,
+                    )
+                    if fb_dets:
+                        detections = fb_dets
+                        engine_used = fb_engine
+                except Exception as det_err:
+                    logger.warning(f"Hybrid fallback detector failed: {det_err}")
 
-        detections = _augment_marine_recall(detector, infer_np, detections)
-        if enable_world_marine and not _has_meaningful_detections(detections, infer_np):
-            detections = _augment_world_marine(infer_np, detections, only_when_empty=True)
-        if enable_structure_rescue:
-            detections = _rescue_underwater_structure(infer_np, detections)
-        detections = _scene_postprocess(infer_np, detections)
-        if strict_labels_only:
-            detections = _strict_marine_filter(detections)
-        min_conf = float(getattr(config, "DETECTION_MIN_CONFIDENCE", 0.15))
-        detections = [d for d in detections if float(d.get("confidence", 0.0)) >= min_conf]
+        # Attach smooth contours ONLY to detections that don't already have pixel masks
+        from detection.contour_extractor import attach_contours
+        need_contour = [d for d in detections if not d.get("polygon")]
+        if need_contour:
+            enriched_map = {id(orig): enr for orig, enr in zip(need_contour, attach_contours(infer_np, need_contour))}
+            detections = [enriched_map.get(id(d), d) for d in detections]
+
         try:
             from detection.hybrid_detector import _draw as _draw_hybrid
             annotated_np = _draw_hybrid(infer_np, detections)
@@ -810,6 +862,8 @@ def detect():
             "success": True,
             "detections": detections,
             "detection_count": len(detections),
+            "detector_engine": engine_used,
+            "image_size": [int(infer_np.shape[1]), int(infer_np.shape[0])],
             "detector_revision": DETECTOR_REVISION,
             "detection_mode": detection_mode,
             "detection_profile": detect_profile,
@@ -876,6 +930,8 @@ def depth():
         t0 = time.perf_counter()
 
         try:
+            if not getattr(config, "ENABLE_MIDAS", True):
+                raise RuntimeError("MiDaS disabled via ENABLE_MIDAS=false")
             from depth.depth_estimator import estimate_depth
             result = estimate_depth(img_np)
         except Exception as e:
@@ -922,6 +978,88 @@ def analyze_water():
 
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+# ------------------------------------------------------------------------------
+# RAG, AGENTIC AI & N8N WEBHOOK AUTOMATION
+# ------------------------------------------------------------------------------
+
+@app.route("/api/rag/query", methods=["POST"])
+def rag_query():
+    try:
+        from rag.retriever import retrieve_context
+        data = request.get_json(force=True, silent=True) or {}
+        query = str(data.get("query", "")).strip()
+        top_k = int(data.get("top_k", 4))
+        docs = retrieve_context(query, top_k=max(1, min(10, top_k)))
+        return jsonify({"success": True, "query": query, "results": docs})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/agent/brief", methods=["POST"])
+def agent_brief():
+    try:
+        from agent.analyst import generate_mission_brief
+        data = request.get_json(force=True, silent=True) or {}
+        brief = generate_mission_brief(data)
+        return jsonify(brief)
+    except Exception as e:
+        logger.error(f"Agent brief failed: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/webhooks/n8n", methods=["POST"])
+def trigger_n8n_webhook():
+    try:
+        import urllib.request
+        payload = request.get_json(force=True, silent=True) or {}
+        webhook_url = (payload.get("webhook_url") or getattr(config, "N8N_WEBHOOK_URL", "")).strip()
+        envelope = {
+            "source": "jaldrishti",
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "filename": payload.get("filename", "frame"),
+            "alert_level": payload.get("alert_level", "Green"),
+            "threat_score": payload.get("threat_score", 0),
+            "detection_count": len(payload.get("detections") or []),
+            "detections": [
+                {
+                    "class": d.get("display_class") or d.get("class"),
+                    "category": d.get("category"),
+                    "confidence": d.get("confidence"),
+                }
+                for d in (payload.get("detections") or [])
+            ],
+            "water": payload.get("water") or {},
+            "mission_brief": payload.get("mission_brief") or {},
+        }
+
+        if not webhook_url:
+            return jsonify({
+                "success": True,
+                "dispatched": False,
+                "message": "N8N_WEBHOOK_URL not configured. Showing preview payload.",
+                "payload": envelope,
+            })
+
+        req = urllib.request.Request(
+            webhook_url,
+            data=json.dumps(envelope).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp_body = resp.read().decode("utf-8", errors="ignore")
+        return jsonify({
+            "success": True,
+            "dispatched": True,
+            "status_code": resp.status,
+            "response": resp_body[:500],
+            "payload": envelope,
+        })
+    except Exception as e:
+        logger.warning(f"n8n webhook dispatch error: {e}")
+        return jsonify({"success": False, "dispatched": False, "error": str(e)}), 502
 
 
 # ------------------------------------------------------------------------------
@@ -979,14 +1117,88 @@ def gallery_clear():
 
 
 # ------------------------------------------------------------------------------
-# STATUS
+# CURATED DEMO SAMPLES (1-click portfolio demo)
 # ------------------------------------------------------------------------------
+
+DEMO_SAMPLES = [
+    {
+        "id": "subsea_divers",
+        "title": "Subsea Survey Divers",
+        "subtitle": "High green turbidity · Diver & seabed grid",
+        "file": "subsea_divers.jpg",
+        "tag": "Turbidity + Diver",
+    },
+    {
+        "id": "barracuda_reef",
+        "title": "Reef Barracuda",
+        "subtitle": "Cyan color cast · Marine predator detection",
+        "file": "barracuda_reef.jpg",
+        "tag": "Color Cast + Fauna",
+    },
+    {
+        "id": "cavern_depth",
+        "title": "Blue Grotto Cavern",
+        "subtitle": "Strong depth gradient · Monocular topography",
+        "file": "cavern_depth.jpg",
+        "tag": "Depth Topography",
+    },
+]
+
+
+@app.route("/api/samples")
+def list_samples():
+    samples_dir = os.path.join(app.static_folder or "static", "samples")
+    available = []
+    for item in DEMO_SAMPLES:
+        fpath = os.path.join(samples_dir, item["file"])
+        if os.path.exists(fpath):
+            available.append({
+                "id": item["id"],
+                "title": item["title"],
+                "subtitle": item["subtitle"],
+                "tag": item["tag"],
+                "url": f"/static/samples/{item['file']}",
+                "filename": item["file"],
+            })
+    return jsonify({"success": True, "samples": available})
+
+
+# ------------------------------------------------------------------------------
+# HEALTH & STATUS
+# ------------------------------------------------------------------------------
+
+@app.route("/api/health")
+def health():
+    """Instant lightweight health check for Docker / Render / HF Spaces."""
+    return jsonify({
+        "status": "ok",
+        "service": "jaldrishti",
+        "profile": getattr(config, "RUNTIME_PROFILE", "balanced"),
+        "device": str(config.DEVICE),
+    })
+
 
 @app.route("/api/status")
 def status():
+    """
+    Lightweight status probe.
+    Pass ?probe=1 to eagerly verify YOLO & MiDaS weights on demand;
+    default returns fast availability status so page loads & healthchecks stay instant.
+    """
+    probe = request.args.get("probe", "0").strip().lower() in {"1", "true", "yes"}
     model = _load_model()
-    yolo_ok = _load_detector(profile=getattr(config, "DETECTION_PROFILE", "full")) is not None
-    midas_ok = _load_depth() is not None
+
+    if probe:
+        yolo_ok = _load_detector(profile=getattr(config, "DETECTION_PROFILE", "full")) is not None
+        midas_ok = _load_depth() is not None if getattr(config, "ENABLE_MIDAS", True) else False
+    else:
+        try:
+            import importlib.util
+            yolo_ok = importlib.util.find_spec("ultralytics") is not None
+            midas_ok = getattr(config, "ENABLE_MIDAS", True) and importlib.util.find_spec("timm") is not None
+        except Exception:
+            yolo_ok = False
+            midas_ok = False
 
     return jsonify({
         "model_loaded": model is not None,
@@ -997,6 +1209,7 @@ def status():
             "midas": midas_ok,
             "opencv": True,
         },
+        "runtime_profile": getattr(config, "RUNTIME_PROFILE", "balanced"),
         "detection_profile": getattr(config, "DETECTION_PROFILE", "full"),
     })
 
@@ -1006,8 +1219,9 @@ def status():
 # ------------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    print("\nJalDrishti FULL API Running...\n")
-    _load_model()        # Pre-load U-Net enhancement model
-    # Depth model loads lazily on first /api/depth request
-    app.run(host="0.0.0.0", port=5500, debug=False, threaded=True)
+    host = getattr(config, "HOST", "0.0.0.0")
+    port = getattr(config, "PORT", 5500)
+    print(f"\nJalDrishti Maritime Vision API running at http://localhost:{port} (profile={config.RUNTIME_PROFILE}, device={config.DEVICE})\n")
+    _load_model()  # Pre-load U-Net enhancement model
+    app.run(host=host, port=port, debug=False, threaded=True)
 

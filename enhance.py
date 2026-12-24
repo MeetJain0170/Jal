@@ -1,299 +1,412 @@
 from __future__ import annotations
 
 """
-JalDrishti v2 — Adaptive Underwater Enhancement Pipeline
+JalDrishti v5 — Unified Auto-Evaluated Underwater Enhancement Engine
 
-Key upgrades over v1:
-- Scene-aware preprocessing (prevents double enhancement)
-- Safer white balance (no red explosion)
-- Depth-aware contrast (bounded + stable)
-- Modular pipeline stages
-- Optional adaptive blending mask
-- Robust fallbacks
-- Logging-ready structure
+Candidates:
+  1. Ancuti 4-Level Multi-Scale Laplacian Pyramid Fusion (physics-based,
+     zero highlight clipping, strong color-cast removal + local detail)
+  2. ResNet34 U-Net + Ancuti Guided Fusion (learned restoration priors gated
+     against Ancuti reference to prevent hallucinations or dark casts)
+
+Automated Selector (`enhance_best`):
+  Scores every candidate objectively on UIQM, UCIQE, SSIM, and NaturalnessGuard
+  (penalizing highlight blowouts, neon-green clipping, and crushed shadows) and
+  returns ONE single best restored image + delta metrics.
 """
 
+import logging
+from typing import Any, Dict, Optional
+
+import cv2
 import numpy as np
 from PIL import Image
 import torch
 import torchvision.transforms as transforms
-import cv2
-import logging
 
 import config
-from analysis.image_quality import compute_all_metrics
-from depth.depth_estimator import estimate_depth_tensor
+from analysis.image_quality import compute_all_metrics, compute_uiqm, compute_uciqe
 
 _to_tensor = transforms.ToTensor()
 
-# ------------------------------------------------------------------------------
-# LOGGING SETUP
-# ------------------------------------------------------------------------------
 logger = logging.getLogger("JalDrishti")
 logger.setLevel(logging.INFO)
 
-# ------------------------------------------------------------------------------
-# CONFIG DEFAULTS (SAFE LIMITS)
-# ------------------------------------------------------------------------------
+CLAHE_CLIP = 1.8
+MAX_SATURATION = 0.86
+SHARPEN_AMOUNT = 0.32
 
-CLAHE_CLIP = 1.0
-MAX_SATURATION = 0.8
-SHARPEN_AMOUNT = 0.3
-
-DEPTH_ALPHA_BASE = 1.02
-DEPTH_BETA_BASE = 6
-DEPTH_ALPHA_SCALE = 0.05
-DEPTH_BETA_SCALE = 8
 
 # ------------------------------------------------------------------------------
-# SCENE CLASSIFIER (CRUCIAL FIX)
+# ANCUTI COLOR COMPENSATION + WHITE BALANCE (HIGHLIGHT-SAFE)
 # ------------------------------------------------------------------------------
 
-def classify_scene(img_rgb_np):
+def white_balance_underwater(img_bgr: np.ndarray) -> np.ndarray:
     """
-    Heuristic scene classifier:
-    Detects hazy/deep vs normal scenes.
-
-    Why:
-    Prevents double enhancement (biggest flaw earlier).
+    Ancuti-style Underwater Red/Blue Channel Compensation + Bounded Gray-World WB.
+    Protects sunlit bright surfaces so highlights never clip to neon green/yellow.
     """
-    img = img_rgb_np.astype(np.float32) / 255.0
-
-    brightness = np.mean(img)
-    contrast = np.std(img)
-
-    # underwater haze signature
-    blue_dominance = np.mean(img[:, :, 2]) > np.mean(img[:, :, 0]) * 1.2
-
-    if contrast < 0.12 or blue_dominance:
-        return "hazy"
-    return "normal"
-
-# ------------------------------------------------------------------------------
-# IMPROVED WHITE BALANCE (FIXED)
-# ------------------------------------------------------------------------------
-
-def white_balance_underwater(img_bgr):
-    img = img_bgr.astype(np.float32)
+    img = img_bgr.astype(np.float32) / 255.0
     b, g, r = cv2.split(img)
 
-    mean_rg = (np.mean(r) + np.mean(g)) / 2.0
-    gain_r = 1 + 0.5 * (mean_rg - np.mean(r)) / (mean_rg + 1e-6)
+    mean_r = float(np.mean(r))
+    mean_g = float(np.mean(g))
+    mean_b = float(np.mean(b))
 
-    r = np.clip(r * gain_r, 0, 255)
+    # Red-channel compensation (stronger in green/cyan water)
+    dom_gb = max(mean_g, mean_b)
+    if dom_gb > mean_r + 0.03:
+        alpha_r = min(1.0, (dom_gb - mean_r) * 1.45)
+        r = r + alpha_r * (mean_g - mean_r) * (1.0 - r) * g
 
-    return cv2.merge([b, g, r]).astype(np.uint8)
+    # Mild blue-channel compensation in heavily green-shifted coastal water
+    if mean_g > mean_b + 0.05:
+        alpha_b = min(0.65, (mean_g - mean_b) * 1.15)
+        b = b + alpha_b * (mean_g - mean_b) * (1.0 - b) * g
 
-# ------------------------------------------------------------------------------
-# SAFE CLAHE
-# ------------------------------------------------------------------------------
+    comp = cv2.merge([np.clip(b, 0.0, 1.0), np.clip(g, 0.0, 1.0), np.clip(r, 0.0, 1.0)])
 
-def clahe_enhance(img_bgr):
+    # Bounded Gray-World gain (prevents wild channel blowouts)
+    ch_means = np.mean(comp, axis=(0, 1)) + 1e-6
+    gray_mean = float(np.mean(ch_means))
+    gains = np.clip(gray_mean / ch_means, 0.80, 1.32)
+    balanced = comp * gains[None, None, :]
+
+    # Gentle highlight-safe stretch (0.5% .. 99.6%)
+    out = np.empty_like(balanced)
+    for c in range(3):
+        lo = float(np.percentile(balanced[:, :, c], 0.5))
+        hi = float(np.percentile(balanced[:, :, c], 99.6))
+        if hi - lo > 0.10:
+            out[:, :, c] = np.clip((balanced[:, :, c] - lo) / (hi - lo), 0.0, 1.0)
+        else:
+            out[:, :, c] = np.clip(balanced[:, :, c], 0.0, 1.0)
+
+    return (out * 255.0).astype(np.uint8)
+
+
+def clahe_enhance(img_bgr: np.ndarray) -> np.ndarray:
     lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
-    L, A, B = cv2.split(lab)
+    l_ch, a_ch, b_ch = cv2.split(lab)
+    l_ch = cv2.createCLAHE(clipLimit=CLAHE_CLIP, tileGridSize=(8, 8)).apply(l_ch)
+    return cv2.cvtColor(cv2.merge([l_ch, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
 
-    clahe = cv2.createCLAHE(clipLimit=CLAHE_CLIP, tileGridSize=(8, 8))
-    L = clahe.apply(L)
 
-    return cv2.cvtColor(cv2.merge([L, A, B]), cv2.COLOR_LAB2BGR)
-
-# ------------------------------------------------------------------------------
-# SATURATION CONTROL
-# ------------------------------------------------------------------------------
-
-def saturation_clamp(img_bgr):
+def saturation_clamp(img_bgr: np.ndarray) -> np.ndarray:
     hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV).astype(np.float32)
-
     sat = hsv[:, :, 1] / 255.0
-    sat = np.where(sat > MAX_SATURATION, MAX_SATURATION, sat)
-
+    sat = np.minimum(sat, MAX_SATURATION)
     hsv[:, :, 1] = sat * 255.0
     return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
 
-# ------------------------------------------------------------------------------
-# DEHAZE (STABLE)
-# ------------------------------------------------------------------------------
 
-def dehaze(img):
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    A = np.percentile(gray, 95)
-
-    t = 1 - 0.75 * (gray / (A + 1e-6))
-    t = np.clip(t, 0.4, 1.0)
-
-    t = cv2.merge([t, t, t])
-    J = (img.astype(np.float32) - A) / t + A
-
-    return np.clip(J, 0, 255).astype(np.uint8)
-
-# ------------------------------------------------------------------------------
-# SHARPEN (CONTROLLED)
-# ------------------------------------------------------------------------------
-
-def sharpen(img):
+def sharpen(img: np.ndarray) -> np.ndarray:
     blur = cv2.GaussianBlur(img, (5, 5), 1.0)
-    return cv2.addWeighted(img, 1 + SHARPEN_AMOUNT, blur, -SHARPEN_AMOUNT, 0)
+    return cv2.addWeighted(img, 1.0 + SHARPEN_AMOUNT, blur, -SHARPEN_AMOUNT, 0)
 
-# ------------------------------------------------------------------------------
-# GAMMA
-# ------------------------------------------------------------------------------
 
-def gamma_correct(img, gamma=1.08):
+def gamma_correct(img: np.ndarray, gamma: float = 1.06) -> np.ndarray:
     inv = 1.0 / gamma
-    table = np.array([(i / 255.0) ** inv * 255 for i in range(256)]).astype("uint8")
+    table = np.array([((i / 255.0) ** inv) * 255.0 for i in range(256)], dtype=np.uint8)
     return cv2.LUT(img, table)
 
-# ------------------------------------------------------------------------------
-# CLASSICAL PIPELINE (CONDITIONAL)
-# ------------------------------------------------------------------------------
-
-def enhance_opencv_adaptive(pil_img):
-    img = np.array(pil_img.convert("RGB"))
-    img_bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
-
-    scene = classify_scene(img)
-
-    if scene == "hazy":
-        logger.info("Applying full preprocessing")
-        img_bgr = white_balance_underwater(img_bgr)
-        img_bgr = clahe_enhance(img_bgr)
-        img_bgr = dehaze(img_bgr)
-    else:
-        logger.info("Light preprocessing only")
-        img_bgr = white_balance_underwater(img_bgr)
-
-    img_bgr = saturation_clamp(img_bgr)
-    img_bgr = sharpen(img_bgr)
-    img_bgr = gamma_correct(img_bgr)
-
-    return Image.fromarray(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB))
 
 # ------------------------------------------------------------------------------
-# BACKSCATTER (UNCHANGED BUT STABLE)
+# ANCUTI 4-LEVEL MULTI-SCALE LAPLACIAN PYRAMID FUSION
 # ------------------------------------------------------------------------------
 
-def suppress_backscatter(img_rgb_np):
-    img = img_rgb_np.astype(np.float32) / 255.0
-
-    A = np.percentile(img, 99, axis=(0, 1))
-    t = 1 - 0.85 * (img / (A + 1e-6))
-    t = np.clip(t, 0.2, 1.0)
-
-    J = (img - A) / t + A
-    return np.clip(J * 255, 0, 255).astype(np.uint8)
-
-# ------------------------------------------------------------------------------
-# DEPTH-AWARE CONTRAST (FIXED)
-# ------------------------------------------------------------------------------
-
-def depth_aware_contrast(img, depth):
-    img_f = img.astype(np.float32)
-
-    d = (depth - depth.min()) / (depth.max() - depth.min() + 1e-6)
-    far = 1.0 - d
-
-    far = cv2.GaussianBlur(far, (21, 21), 0)
-    far = far[:, :, None]
-
-    alpha = DEPTH_ALPHA_BASE + DEPTH_ALPHA_SCALE * far
-    beta = DEPTH_BETA_BASE + DEPTH_BETA_SCALE * far
-
-    return np.clip(img_f * alpha + beta, 0, 255).astype(np.uint8)
-
-# ------------------------------------------------------------------------------
-# ADAPTIVE BLENDING (NEW 🔥)
-# ------------------------------------------------------------------------------
-
-def adaptive_blend(orig, pred):
+def _compute_fusion_weights(img_rgb_f: np.ndarray) -> np.ndarray:
     """
-    Simple heuristic alpha map:
-    More blending in low-contrast regions
+    Compute per-pixel Ancuti fusion weights:
+      - Laplacian local contrast (edge richness)
+      - Saliency (deviation from local smooth LAB mean)
+      - Well-exposedness (down-weights clipped highlights & crushed shadows)
     """
-    gray = cv2.cvtColor(orig, cv2.COLOR_RGB2GRAY)
-    contrast = cv2.Laplacian(gray, cv2.CV_32F)
+    gray = 0.299 * img_rgb_f[:, :, 0] + 0.587 * img_rgb_f[:, :, 1] + 0.114 * img_rgb_f[:, :, 2]
 
-    alpha = cv2.normalize(np.abs(contrast), None, 0, 1, cv2.NORM_MINMAX)
-    alpha = cv2.GaussianBlur(alpha, (15, 15), 0)
+    # 1. Local contrast
+    w_lap = np.abs(cv2.Laplacian(gray, cv2.CV_32F))
 
-    alpha = alpha[:, :, None]
+    # 2. Saliency in LAB space
+    lab = cv2.cvtColor((img_rgb_f * 255.0).astype(np.uint8), cv2.COLOR_RGB2LAB).astype(np.float32) / 255.0
+    lab_blur = cv2.GaussianBlur(lab, (9, 9), 0)
+    w_sal = np.linalg.norm(lab - lab_blur, axis=2)
 
-    return (alpha * pred + (1 - alpha) * orig).astype(np.uint8)
+    # 3. Well-exposedness (peaks at mid-tones 0.5, suppresses >0.95 & <0.05)
+    w_exp = np.exp(-((gray - 0.5) ** 2) / (2.0 * (0.25 ** 2))).astype(np.float32)
 
-# ------------------------------------------------------------------------------
-# MAIN PIPELINE
-# ------------------------------------------------------------------------------
+    return w_lap + w_sal + 0.8 * w_exp + 0.1
 
-def enhance_image(model, pil_img, use_hybrid=True):
 
-    # STEP 1: Adaptive preprocessing (FIXED major flaw)
-    if use_hybrid:
-        img = enhance_opencv_adaptive(pil_img)
+def enhance_ancuti_fusion(pil_img: Image.Image) -> Image.Image:
+    """
+    True 4-level Ancuti Multi-Scale Laplacian Pyramid Underwater Fusion.
+    Fuses a color-corrected branch (Input 1) with a contrast/detail branch
+    (Input 2) using local contrast, saliency, and well-exposedness weights.
+    """
+    img_rgb = np.array(pil_img.convert("RGB"))
+    h, w = img_rgb.shape[:2]
+
+    # Pad to multiple of 16 for clean 4-level Gaussian/Laplacian pyramids
+    pad_h = (16 - h % 16) % 16
+    pad_w = (16 - w % 16) % 16
+    if pad_h > 0 or pad_w > 0:
+        img_pad = cv2.copyMakeBorder(img_rgb, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101)
     else:
-        img = pil_img.convert("RGB")
+        img_pad = img_rgb
 
-    orig_np = np.array(img)
+    img_bgr = cv2.cvtColor(img_pad, cv2.COLOR_RGB2BGR)
 
-    # STEP 2: MODEL
-    tensor = _to_tensor(orig_np).unsqueeze(0).to(config.DEVICE)
+    # Branch 1: Color-restored underwater white balance (smooth, natural)
+    b1_bgr = saturation_clamp(white_balance_underwater(img_bgr))
+    in1 = cv2.cvtColor(b1_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
 
+    # Branch 2: Contrast-enhanced + gamma + sharpened detail branch
+    b2_bgr = sharpen(gamma_correct(clahe_enhance(b1_bgr), gamma=1.06))
+    b2_bgr = saturation_clamp(b2_bgr)
+    in2 = cv2.cvtColor(b2_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+
+    # Normalized fusion weight maps
+    w1 = _compute_fusion_weights(in1)
+    w2 = _compute_fusion_weights(in2)
+    w_sum = w1 + w2 + 1e-6
+    w1 = w1 / w_sum
+    w2 = w2 / w_sum
+
+    levels = 4
+    gp_w1 = [w1]
+    gp_w2 = [w2]
+    gp_i1 = [in1]
+    gp_i2 = [in2]
+    for _ in range(levels - 1):
+        gp_w1.append(cv2.pyrDown(gp_w1[-1]))
+        gp_w2.append(cv2.pyrDown(gp_w2[-1]))
+        gp_i1.append(cv2.pyrDown(gp_i1[-1]))
+        gp_i2.append(cv2.pyrDown(gp_i2[-1]))
+
+    lp_i1 = [gp_i1[-1]]
+    lp_i2 = [gp_i2[-1]]
+    for i in range(levels - 1, 0, -1):
+        sz = (gp_i1[i - 1].shape[1], gp_i1[i - 1].shape[0])
+        lp_i1.append(gp_i1[i - 1] - cv2.pyrUp(gp_i1[i], dstsize=sz))
+        lp_i2.append(gp_i2[i - 1] - cv2.pyrUp(gp_i2[i], dstsize=sz))
+
+    # Blend Laplacian levels weighted by Gaussian weight pyramids
+    gp_w1_rev = gp_w1[::-1]
+    gp_w2_rev = gp_w2[::-1]
+    blended_pyr = []
+    for l1, l2, gw1, gw2 in zip(lp_i1, lp_i2, gp_w1_rev, gp_w2_rev):
+        blended_pyr.append(l1 * gw1[:, :, None] + l2 * gw2[:, :, None])
+
+    recon = blended_pyr[0]
+    for i in range(1, levels):
+        sz = (blended_pyr[i].shape[1], blended_pyr[i].shape[0])
+        recon = cv2.pyrUp(recon, dstsize=sz) + blended_pyr[i]
+
+    out = np.clip(recon[:h, :w] * 255.0, 0, 255).astype(np.uint8)
+    return Image.fromarray(out)
+
+
+# Backward-compat aliases
+enhance_opencv_adaptive = enhance_ancuti_fusion
+enhance_opencv = enhance_ancuti_fusion
+
+
+# ------------------------------------------------------------------------------
+# U-NET GUIDED FUSION CANDIDATE
+# ------------------------------------------------------------------------------
+
+def enhance_image(model, pil_img: Image.Image, use_hybrid: bool = True, max_side: int = 1280) -> Image.Image:
+    """
+    U-Net + Ancuti Guided Fusion candidate.
+    Feeds raw RGB into ResNet34 U-Net (matching its training domain), then fuses
+    with Ancuti Pyramid Fusion so outputs keep natural highlights and sharp edges.
+    """
+    work_pil = pil_img.convert("RGB")
+    orig_w, orig_h = work_pil.size
+    scale = 1.0
+    if max(orig_w, orig_h) > max_side:
+        scale = max_side / float(max(orig_w, orig_h))
+        work_pil = work_pil.resize(
+            (max(32, int(round(orig_w * scale))), max(32, int(round(orig_h * scale)))),
+            Image.Resampling.LANCZOS,
+        )
+
+    raw_np = np.array(work_pil)
+    h, w = raw_np.shape[:2]
+
+    pad_h = (32 - h % 32) % 32
+    pad_w = (32 - w % 32) % 32
+    if pad_h > 0 or pad_w > 0:
+        padded_np = cv2.copyMakeBorder(raw_np, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101)
+    else:
+        padded_np = raw_np
+
+    tensor = _to_tensor(padded_np).unsqueeze(0).to(config.DEVICE)
     with torch.no_grad():
         pred = model(tensor)
 
-    pred = torch.clamp(pred, 0, 1)[0].cpu().permute(1, 2, 0).numpy()
-    pred = (pred * 255).astype(np.uint8)
+    pred = torch.clamp(pred, 0, 1)[0, :, :h, :w].cpu().permute(1, 2, 0).numpy()
+    pred_u8 = (pred * 255.0).astype(np.uint8)
 
-    # STEP 3: ADAPTIVE BLENDING (NEW)
-    out = adaptive_blend(orig_np, pred)
+    ancuti_np = np.array(enhance_ancuti_fusion(work_pil))
 
-    # STEP 4: BACKSCATTER
-    out = suppress_backscatter(out)
+    if use_hybrid:
+        # Fuse U-Net learned restoration (48%) with artifact-free Ancuti pyramid (52%)
+        fused = cv2.addWeighted(pred_u8, 0.48, ancuti_np, 0.52, 0.0)
+        # Anchor chroma gently toward Ancuti reference to prevent purple/magenta drift
+        f_lab = cv2.cvtColor(fused, cv2.COLOR_RGB2LAB).astype(np.float32)
+        a_lab = cv2.cvtColor(ancuti_np, cv2.COLOR_RGB2LAB).astype(np.float32)
+        f_lab[:, :, 1] = 0.55 * f_lab[:, :, 1] + 0.45 * a_lab[:, :, 1]
+        f_lab[:, :, 2] = 0.55 * f_lab[:, :, 2] + 0.45 * a_lab[:, :, 2]
+        out = cv2.cvtColor(np.clip(f_lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB)
+    else:
+        out = pred_u8
 
-    # STEP 5: DEPTH-AWARE
-    try:
-        depth = estimate_depth_tensor(out)
-        out = depth_aware_contrast(out, depth)
-    except Exception:
-        logger.warning("Depth unavailable — fallback used")
-        out = cv2.convertScaleAbs(out, alpha=1.03, beta=6)
+    out_pil = Image.fromarray(out)
+    if scale < 1.0:
+        out_pil = out_pil.resize((orig_w, orig_h), Image.Resampling.LANCZOS)
+    return out_pil
 
-    # STEP 6: FINAL POLISH
-    out = cv2.bilateralFilter(out, 5, 35, 35)
-    # Keep enhanced luminance but anchor chroma to original scene to avoid
-    # magenta/reddish drift on bright marine subjects.
-    out_lab = cv2.cvtColor(out, cv2.COLOR_RGB2LAB).astype(np.float32)
-    orig_lab = cv2.cvtColor(orig_np, cv2.COLOR_RGB2LAB).astype(np.float32)
-    out_lab[:, :, 1] = 0.70 * out_lab[:, :, 1] + 0.30 * orig_lab[:, :, 1]
-    out_lab[:, :, 2] = 0.70 * out_lab[:, :, 2] + 0.30 * orig_lab[:, :, 2]
-    out = cv2.cvtColor(np.clip(out_lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB)
-
-    # STEP 7: GUARDRAIL AGAINST OVER-DARK / OVER-STYLIZED OUTPUT
-    # Some checkpoints can produce cinematic but unrealistic dark-magenta casts.
-    # If that happens, softly blend toward classical OpenCV output.
-    opencv_ref = np.array(enhance_opencv_adaptive(pil_img))
-    orig_ref = np.array(pil_img.convert("RGB"))
-    mean_orig = float(np.mean(orig_ref))
-    mean_out = float(np.mean(out))
-    # brightness ratio below ~0.72 usually looks crushed on UI scenes
-    if mean_orig > 1.0 and (mean_out / mean_orig) < 0.72:
-        out = cv2.addWeighted(opencv_ref, 0.65, out, 0.35, 0)
-
-    # Clamp excessive chroma shift against original to avoid purple cast
-    mean_delta = float(np.mean(np.abs(out.astype(np.float32) - orig_ref.astype(np.float32))))
-    if mean_delta > 62.0:
-        out = cv2.addWeighted(orig_ref, 0.45, out, 0.55, 0)
-
-    return Image.fromarray(out)
 
 # ------------------------------------------------------------------------------
-# METRICS
+# AUTOMATED PER-IMAGE EVALUATION & BEST-ENHANCER SELECTOR
 # ------------------------------------------------------------------------------
 
-def calculate_metrics_full(original, enhanced):
+def _naturalness_guard(orig_np: np.ndarray, cand_np: np.ndarray) -> Dict[str, float]:
+    """
+    Quantify visual naturalness in [0..1] by penalizing:
+      - Bright highlight clipping (>250)
+      - Neon green/yellow surface blowout (G>235 & G-B>85)
+      - Crushed shadows (<10)
+      - Extreme brightness drop relative to original
+    """
+    clip_hi = float(np.mean(np.max(cand_np, axis=2) > 250))
+    orig_hi = float(np.mean(np.max(orig_np, axis=2) > 250))
+    extra_hi = max(0.0, clip_hi - orig_hi - 0.01)
+
+    neon_green = float(
+        np.mean((cand_np[:, :, 1] > 230) & ((cand_np[:, :, 1].astype(np.int16) - cand_np[:, :, 2].astype(np.int16)) > 80))
+    )
+    clip_lo = float(np.mean(np.min(cand_np, axis=2) < 10))
+    orig_lo = float(np.mean(np.min(orig_np, axis=2) < 10))
+    extra_lo = max(0.0, clip_lo - orig_lo - 0.04)
+
+    bright_ratio = float(np.mean(cand_np)) / max(float(np.mean(orig_np)), 1.0)
+    dark_pen = max(0.0, 0.78 - bright_ratio) * 1.4
+
+    penalty = extra_hi * 3.0 + neon_green * 4.5 + extra_lo * 1.5 + dark_pen
+    score = float(np.clip(1.0 - penalty, 0.0, 1.0))
+    return {
+        "naturalness": round(score, 4),
+        "highlight_clip_pct": round(clip_hi * 100.0, 2),
+        "neon_blowout_pct": round(neon_green * 100.0, 2),
+    }
+
+
+def _score_candidate(orig_np: np.ndarray, cand_np: np.ndarray) -> Dict[str, Any]:
+    metrics = compute_all_metrics(orig_np, cand_np)
+    nat = _naturalness_guard(orig_np, cand_np)
+
+    uiqm = float(metrics.get("uiqm") or 0.0)
+    uciqe = float(metrics.get("uciqe") or 0.0)
+    ssim = float(metrics.get("ssim") or 0.0)
+
+    # Normalize typical underwater ranges into ~[0..1]
+    uiqm_n = float(np.clip((uiqm + 0.5) / 2.0, 0.0, 1.0))
+    uciqe_n = float(np.clip((uciqe - 0.25) / 0.45, 0.0, 1.0))
+    ssim_n = float(np.clip(ssim, 0.0, 1.0))
+
+    composite = (
+        0.34 * uiqm_n
+        + 0.30 * uciqe_n
+        + 0.18 * ssim_n
+        + 0.18 * nat["naturalness"]
+    )
+    return {
+        "metrics": metrics,
+        "naturalness": nat,
+        "composite_score": round(float(composite), 4),
+    }
+
+
+def enhance_best(model: Optional[torch.nn.Module], pil_img: Image.Image, max_side: int = 1280) -> Dict[str, Any]:
+    """
+    Evaluate Ancuti Multi-Scale Pyramid Fusion vs. U-Net Guided Fusion per image
+    and automatically return the single highest-scoring restoration.
+    """
+    orig_rgb = pil_img.convert("RGB")
+    orig_np = np.array(orig_rgb)
+    orig_f = orig_np.astype(np.float32) / 255.0
+    orig_uiqm = compute_uiqm(orig_f)
+    orig_uciqe = compute_uciqe(orig_f)
+
+    # Candidate 1: Ancuti Multi-Scale Laplacian Pyramid Fusion
+    ancuti_pil = enhance_ancuti_fusion(orig_rgb)
+    ancuti_np = np.array(ancuti_pil)
+    ancuti_eval = _score_candidate(orig_np, ancuti_np)
+
+    candidates = [
+        {
+            "engine": "ancuti_pyramid",
+            "label": "Ancuti Multi-Scale Fusion",
+            "image": ancuti_pil,
+            "eval": ancuti_eval,
+        }
+    ]
+
+    # Candidate 2: U-Net + Ancuti Guided Fusion (if U-Net weights loaded)
+    if model is not None:
+        try:
+            unet_pil = enhance_image(model, orig_rgb, use_hybrid=True, max_side=max_side)
+            unet_np = np.array(unet_pil)
+            unet_eval = _score_candidate(orig_np, unet_np)
+            candidates.append(
+                {
+                    "engine": "unet_guided",
+                    "label": "ResNet34 U-Net Guided Fusion",
+                    "image": unet_pil,
+                    "eval": unet_eval,
+                }
+            )
+        except Exception as exc:
+            logger.warning("U-Net candidate failed (%s); using Ancuti Pyramid Fusion.", exc)
+
+    winner = max(candidates, key=lambda c: c["eval"]["composite_score"])
+    w_metrics = winner["eval"]["metrics"]
+    delta_uiqm = round(float(w_metrics.get("uiqm") or 0.0) - orig_uiqm, 3)
+    delta_uciqe = round(float(w_metrics.get("uciqe") or 0.0) - orig_uciqe, 3)
+
+    return {
+        "best_image": winner["image"],
+        "winner_engine": winner["engine"],
+        "winner_label": winner["label"],
+        "metrics": w_metrics,
+        "evaluation": {
+            "winner": winner["engine"],
+            "winner_label": winner["label"],
+            "composite_score": winner["eval"]["composite_score"],
+            "delta_uiqm": delta_uiqm,
+            "delta_uciqe": delta_uciqe,
+            "naturalness": winner["eval"]["naturalness"],
+            "candidates": [
+                {
+                    "engine": c["engine"],
+                    "label": c["label"],
+                    "composite_score": c["eval"]["composite_score"],
+                    "uiqm": round(float(c["eval"]["metrics"].get("uiqm") or 0.0), 3),
+                    "uciqe": round(float(c["eval"]["metrics"].get("uciqe") or 0.0), 3),
+                    "ssim": round(float(c["eval"]["metrics"].get("ssim") or 0.0), 4),
+                    "highlight_clip_pct": c["eval"]["naturalness"]["highlight_clip_pct"],
+                }
+                for c in candidates
+            ],
+        },
+    }
+
+
+def calculate_metrics_full(original: Image.Image, enhanced: Image.Image) -> Dict[str, Any]:
     return compute_all_metrics(
         np.array(original.convert("RGB")),
-        np.array(enhanced.convert("RGB"))
+        np.array(enhanced.convert("RGB")),
     )
-
-
-# Backward-compat alias — api.py imports this name
-enhance_opencv = enhance_opencv_adaptive
