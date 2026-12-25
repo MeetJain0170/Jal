@@ -1,6 +1,6 @@
-# JalDrishti — Frontend Design Specification (`DESIGN.md`)
+# JalDrishti | Frontend Design Specification (`DESIGN.md`)
 
-Structured using principles from **[pbakaus/impeccable](https://github.com/pbakaus/impeccable)** and **[Leonxlnx/taste-skill](https://github.com/Leonxlnx/taste-skill)** (`design-taste-frontend`).
+Structured using principles from **[pbakaus/impeccable](https://github.com/pbakaus/impeccable)**, **[Leonxlnx/taste-skill](https://github.com/Leonxlnx/taste-skill)** (`design-taste-frontend`), and **[Basic Color Theory for Web Developers](https://dev.to/nikacodes/basic-color-theory-for-web-developers-15a0)** (`@nikacodes`).
 
 ---
 
@@ -8,46 +8,27 @@ Structured using principles from **[pbakaus/impeccable](https://github.com/pbaka
 
 | Dial | Setting | Rationale |
 |---|---|---|
-| `DESIGN_VARIANCE` | **7 / 10** | Editorial asymmetric header + primary Before/After comparison centerpiece followed by structured uneven telemetry pairs (never 3-identical-card templates). |
-| `MOTION_INTENSITY` | **4 / 10** | Calm, instrument-grade micro-interactions only (comparison scrubber, crisp tab transitions, progress sweep, subtle radar/sonar ring while inferring). Zero bobbing cards, zero decorative creature-canvas distraction. Respects `prefers-reduced-motion`. |
-| `VISUAL_DENSITY` | **5 / 10** | Precision oceanographic workstation: generous breathing room around visual imagery, tight tabular-numeral (`tabular-nums`) readouts for metrics. |
+| `DESIGN_VARIANCE` | **7 / 10** | Asymmetric editorial Home intake unifying Image, Video, and Live ROV Webcam over uneven telemetry pairs. |
+| `MOTION_INTENSITY` | **4 / 10** | Calm instrument-grade micro-interactions (spring tab feedback, split scrubber, full-screen drop veil, `requestVideoFrameCallback` 60fps canvas HUD). Respects `prefers-reduced-motion`. |
+| `VISUAL_DENSITY` | **5 / 10** | Precision oceanographic workstation with `tabular-nums` alignment and collapsible secondary panels on mobile. |
 
 ---
 
-## 2. Substrate & Color Tokens (Single Accent Lock + WCAG AA ≥ 4.5:1)
+## 2. 60-30-10 Split-Complementary Deep Ocean HSL System
 
-- **Substrate**: Deep abyssal slate-navy (tinted cool neutral, zero purple/violet gradients, depth via surface elevation steps + 1px hairlines instead of heavy neon glows).
-  - `--bg-canvas: #060d14` (page substrate)
-  - `--bg-surface: #0b1621` (primary panels)
-  - `--bg-elevated: #102030` (interactive wells, sub-cells, hover states)
-  - `--border-subtle: rgba(168, 206, 228, 0.11)`
-  - `--border-strong: rgba(168, 206, 228, 0.22)`
-- **Single Primary Accent** (saturation < 75%, reserved for active states, scrubber handle, focus rings, primary CTA):
-  - `--accent: #2dd4bf` (bioluminescent seafoam teal)
-  - `--accent-soft: rgba(45, 212, 191, 0.12)`
-- **Semantic Status Colors** (used *strictly* for operational alert levels & RGB optical attenuation):
-  - Nominal / Green: `#34d399`
-  - Caution / Yellow: `#fbbf24`
-  - Threat / Red: `#f87171`
-- **Accessible Ink Hierarchy** (all ≥ 4.5:1 against `#0b1621`):
-  - `--ink-1: #edf5f9` (~16.2:1)
-  - `--ink-2: #a3bccd` (~8.9:1)
-  - `--ink-3: #7c9cb2` (~5.8:1 — passes WCAG AA!)
+| Proportion | Hue & Token Ladder | Usage |
+|---|---|---|
+| **60% Dominant** | **Abyssal Ocean (`207°`)** — `hsl(207, 54%, 5%)` | Page canvas, bathymetric substrate, media wells |
+| **30% Structural** | **Stepped Ocean Slate (`207°`)** — `L: 7% / 9% / 13%`, hairline borders `hsla(204, 48%, 78%, 0.12 / 0.24)` | Panels, topbar, metric strips, controls |
+| **~7% Primary Accent** | **Bioluminescent Seafoam Teal (`173°`)** — `hsl(173, 66%, 50%)` | Active states, scrubber dividers, optical metrics, confirmed detections |
+| **~3% Split-Complement** | **Warm Reef Coral-Amber (`22°`)** — `hsl(22, 86%, 60%)` | High-focus CTAs (`Choose Image or Video`, `New Media`), drag-drop halo, `VIDEO · 5S` card badge, Live Feed status |
+
+All ink tokens (`--ink-1`, `--ink-2`, `--ink-3`) meet **WCAG AA (>= 4.5:1)** contrast against `--bg-surface`, and operational alerts always pair color with explicit badges/labels.
 
 ---
 
-## 3. Typography System (Anti-Inter)
+## 3. Adaptive Responsive Matrix
 
-- **Display / Headings**: `'Space Grotesk', sans-serif` — geometric precision, tight display tracking (`-0.03em`), strong scale contrast against body copy.
-- **UI Body**: `'IBM Plex Sans', sans-serif` — scientific-instrument clarity, zero italic-everywhere clutter.
-- **Telemetry / Metrics / Code**: `'JetBrains Mono', monospace` with `font-variant-numeric: tabular-nums` so numbers (PSNR, SSIM, UIQM, confidence %, visibility m) align cleanly without jitter.
-
----
-
-## 4. Spatial Thesis & Anti-Slop Checklist (`impeccable`)
-
-1. **Images are the hero**: The Before/After interactive comparison slider takes primary full-width billing right below the pipeline strip, with an instant toggle between **Hybrid AI U-Net** and **Classical OpenCV** plus a **Split View / Side-by-Side** toggle.
-2. **Zero card-inside-card nesting**: Flat hairline-divided sections inside panels rather than nested rounded glass boxes.
-3. **Zero floating/bobbing UI**: Removed all infinite `float-a/b/c` keyframe animations on cards/nav/hero and removed the 5 competing canvas loops (duplicate inline script + `animation.js`).
-4. **Zero dead code / `!important` hacks**: All styles live cleanly in `static/css/styles.css`; zero inline `<style>` dumps or `if (false)` legacy blocks.
-5. **Zero-friction portfolio experience**: 3 curated underwater sample scenes right inside the intake panel allow 1-click live testing from LinkedIn or a personal website, with toast feedback on every action.
+- **Desktop / Ultrawide (`>= 1200px`):** 2-column asymmetric intake, full-width interactive Before/After stage, 7-column metric strip, `1.25fr / 1fr` Detection & Telemetry row.
+- **Laptop / Tablet (`768px - 1199px`):** Single-column intake with 4-across unified sample cards, 4-column metric grid, stacked full-width detection canvas.
+- **Mobile (`<= 767px`, verified to `360px`):** 44×44px touch targets on buttons & scrubbers (`touch-action: none`), collapsible secondary accordions (`Depth`, `Water Optics`, `AI Brief`, `Swimlanes`) so Restoration + Pixel-Mask Detection sit above the fold, and a sticky bottom quick-action dock.

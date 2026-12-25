@@ -75,6 +75,15 @@ SIGLIP2_MODEL_ID = os.environ.get("SIGLIP2_MODEL_ID", "hf-hub:apple/DFN2B-CLIP-V
 BIOCLIP_MODEL_ID = os.environ.get("BIOCLIP_MODEL_ID", "hf-hub:imageomics/bioclip")
 ENABLE_BIOCLIP = _env_bool("ENABLE_BIOCLIP", RUNTIME_PROFILE != "lite")
 
+# Optional MBARI FathomNet/megalodon-2024-yolov11 universal marine proposer
+# "auto" activates automatically in balanced/full profiles whenever weights exist locally.
+ENABLE_FATHOMNET_PROPOSER = os.environ.get("ENABLE_FATHOMNET_PROPOSER", "auto").strip().lower()
+FATHOMNET_REPO_ID = os.environ.get("FATHOMNET_REPO_ID", "FathomNet/megalodon-2024-yolov11")
+FATHOMNET_WEIGHTS_FILE = os.environ.get("FATHOMNET_WEIGHTS_FILE", "mbari-megalodon-yolo11x.pt")
+FATHOMNET_WEIGHTS_PATH = os.environ.get("FATHOMNET_WEIGHTS_PATH", "").strip()
+
+# Optional fine-tuned YOLO11-Seg / CLIP Probe checkpoints defined after CHECKPOINT_DIR below
+
 ENABLE_SAM_SEGMENTATION = _env_bool("ENABLE_SAM_SEGMENTATION", RUNTIME_PROFILE != "lite")
 FASTSAM_WEIGHTS = os.environ.get("FASTSAM_WEIGHTS", "FastSAM-s.pt")
 N8N_WEBHOOK_URL = os.environ.get("N8N_WEBHOOK_URL", "").strip()
@@ -97,6 +106,13 @@ GALLERY_JSON   = os.path.join(GALLERY_DIR, 'gallery.json')
 
 for _d in [OUTPUT_DIR, CHECKPOINT_DIR, RESULTS_DIR, LOGS_DIR, GALLERY_DIR]:
     os.makedirs(_d, exist_ok=True)
+
+CUSTOM_UNDERWATER_YOLO = os.environ.get(
+    "CUSTOM_UNDERWATER_YOLO", os.path.join(CHECKPOINT_DIR, "underwater_yolo.pt")
+)
+CLIP_PROBE_PATH = os.environ.get(
+    "CLIP_PROBE_PATH", os.path.join(CHECKPOINT_DIR, "clip_probe.pt")
+)
 
 # ── Model architecture ───────────────────────────────────────────────────────
 IMAGE_HEIGHT       = 256
@@ -248,9 +264,16 @@ MIDAS_MODEL_TYPE = "MiDaS_small"
 # ── Water quality ────────────────────────────────────────────────────────────
 TURBIDITY_DARK_PATCH_PCT = 0.001
 
-# ── Video processing ─────────────────────────────────────────────────────────
-VIDEO_MAX_FRAMES  = 300
-VIDEO_FPS_DEFAULT = 25
+# ── Video processing (v7 Temporal Enhancement + BoT-SORT GMC + Bi-RNN) ───────
+VIDEO_MAX_FRAMES  = _env_int("VIDEO_MAX_FRAMES", 360)
+VIDEO_FPS_DEFAULT = 24
+VIDEO_MAX_SIDE    = _env_int("VIDEO_MAX_SIDE", 720 if RUNTIME_PROFILE != "full" else 960)
+VIDEO_DETECT_IMGSZ = _env_int("VIDEO_DETECT_IMGSZ", 480 if RUNTIME_PROFILE != "full" else 640)
+VIDEO_DEFAULT_STRIDE = _env_int(
+    "VIDEO_DEFAULT_STRIDE",
+    1 if torch.cuda.is_available() else (3 if RUNTIME_PROFILE == "lite" else 2),
+)
+ENABLE_VIDEO_OPTICAL_FLOW = _env_bool("ENABLE_VIDEO_OPTICAL_FLOW", True)
 VIDEO_OUTPUT_DIR  = os.path.join(OUTPUT_DIR, 'videos')
 os.makedirs(VIDEO_OUTPUT_DIR, exist_ok=True)
 

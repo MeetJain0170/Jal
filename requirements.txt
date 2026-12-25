@@ -17,9 +17,10 @@ flask-cors>=4.0.0
 gunicorn>=22.0.0
 python-dotenv>=1.0.0
 
-# Detection & Instance Segmentation (YOLOE-11-Seg)
+# Detection, Instance Segmentation & Tracking (YOLOE-11-Seg + BoT-SORT)
 ultralytics>=8.3.0
 git+https://github.com/ultralytics/CLIP.git
+lap>=0.5.12
 
 # Stage 2 Specialist Species Classifier (DFN2B-CLIP + BioCLIP)
 open-clip-torch>=2.31.0

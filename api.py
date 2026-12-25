@@ -10,7 +10,7 @@ import logging
 
 import numpy as np
 from PIL import Image
-from flask import Flask, request, jsonify, send_from_directory
+from flask import Flask, Response, request, jsonify, send_file, send_from_directory
 from flask_cors import CORS
 import torch
 import cv2
@@ -33,7 +33,7 @@ torch.set_num_threads(min(4, max(1, (os.cpu_count() or 2) // 2)))
 
 app = Flask(__name__, static_folder="static")
 CORS(app)
-DETECTOR_REVISION = "v6-yoloe-siglip2-bioclip"
+DETECTOR_REVISION = "v7-boosting-yoloe-rnn-video"
 
 _MODEL: UNet | None = None
 _DETECTOR_CACHE = {}
@@ -1063,6 +1063,147 @@ def trigger_n8n_webhook():
 
 
 # ------------------------------------------------------------------------------
+# VIDEO INTELLIGENCE (v7 Temporal Enhancement + BoT-SORT GMC + Bi-RNN Tracking)
+# ------------------------------------------------------------------------------
+
+@app.route("/api/video/samples")
+def list_video_samples():
+    from video.processor import ensure_demo_video
+    demo_path = ensure_demo_video()
+    items = []
+    if demo_path and os.path.exists(demo_path):
+        items.append({
+            "id": "subsea_rov_demo",
+            "title": "Subsea ROV Survey + Reef Patrol",
+            "subtitle": "5.0s 20 FPS | ROV sway, scene cut, marine snow & dual-shot tracking",
+            "tag": "1-Click ROV Demo",
+            "url": "/static/samples/subsea_rov_demo.mp4",
+            "filename": "subsea_rov_demo.mp4",
+        })
+    return jsonify({"success": True, "samples": items})
+
+
+@app.route("/api/video/upload", methods=["POST"])
+def video_upload():
+    from video.processor import ensure_demo_video, get_video_job_manager
+
+    speed_profile = request.form.get("speed_profile", "balanced").strip().lower()
+    sample_id = request.form.get("sample_id", "").strip()
+
+    try:
+        mgr = get_video_job_manager()
+        if sample_id == "subsea_rov_demo":
+            src_path = ensure_demo_video()
+            if not src_path or not os.path.exists(src_path):
+                return jsonify({"error": "Demo video could not be prepared."}), 500
+            job_id = mgr.start_job(
+                src_path,
+                "subsea_rov_demo.mp4",
+                speed_profile=speed_profile,
+                unet_model=_load_model(),
+            )
+            return jsonify({"success": True, "job_id": job_id, "filename": "subsea_rov_demo.mp4"})
+
+        f = request.files.get("video") or request.files.get("file")
+        if f is None:
+            return jsonify({"error": "No video file uploaded."}), 400
+        orig_name = os.path.basename(f.filename or "upload.mp4")
+        ext = os.path.splitext(orig_name)[1].lower()
+        if ext not in {".mp4", ".mov", ".webm", ".avi", ".mkv", ".m4v"}:
+            ext = ".mp4"
+        in_dir = os.path.abspath(os.path.join(config.VIDEO_OUTPUT_DIR, "_uploads"))
+        os.makedirs(in_dir, exist_ok=True)
+        saved_path = os.path.join(in_dir, f"{uuid.uuid4().hex[:10]}{ext}")
+        f.save(saved_path)
+
+        job_id = mgr.start_job(
+            saved_path,
+            orig_name,
+            speed_profile=speed_profile,
+            unet_model=_load_model(),
+        )
+        return jsonify({"success": True, "job_id": job_id, "filename": orig_name})
+    except Exception as exc:
+        logger.error("Video upload failed: %s", exc)
+        return jsonify({"error": str(exc)}), 500
+
+
+@app.route("/api/video/events/<job_id>")
+def video_events(job_id: str):
+    from video.processor import get_video_job_manager
+    mgr = get_video_job_manager()
+    return Response(
+        mgr.stream_sse(job_id),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.route("/api/video/result/<job_id>")
+def video_result(job_id: str):
+    from video.processor import get_video_job_manager
+    mgr = get_video_job_manager()
+    job = mgr.get_job(job_id)
+    if job is None:
+        # Also support disk reload after server restart
+        tracks_disk = os.path.join(config.VIDEO_OUTPUT_DIR, job_id, "tracks.json")
+        if os.path.exists(tracks_disk):
+            with open(tracks_disk, "r", encoding="utf-8") as tf:
+                return jsonify(json.load(tf))
+        return jsonify({"error": "Video job not found."}), 404
+    if job["status"] == "failed":
+        return jsonify({"success": False, "error": job.get("error", "Video processing failed")}), 500
+    if job["status"] != "completed" or not job.get("result"):
+        return jsonify({"success": False, "status": job["status"]}), 202
+    return jsonify(job["result"])
+
+
+@app.route("/api/video/cancel/<job_id>", methods=["POST"])
+def video_cancel(job_id: str):
+    from video.processor import get_video_job_manager
+    mgr = get_video_job_manager()
+    cancelled = mgr.cancel_job(job_id)
+    return jsonify({"success": True, "job_id": job_id, "cancelled": cancelled})
+
+
+@app.route("/api/video/file/<job_id>/<kind>")
+def video_file(job_id: str, kind: str):
+    if kind not in {"enhanced", "annotated", "raw"}:
+        return jsonify({"error": "Invalid video stream kind"}), 400
+    safe_id = "".join(ch for ch in job_id if ch.isalnum())
+    fpath = os.path.abspath(os.path.join(config.VIDEO_OUTPUT_DIR, safe_id, f"{kind}.mp4"))
+    if not os.path.exists(fpath):
+        return jsonify({"error": "Video file not ready"}), 404
+    as_dl = request.args.get("download", "").strip() in {"1", "true", "yes"}
+    return send_file(
+        fpath,
+        mimetype="video/mp4",
+        conditional=True,
+        as_attachment=as_dl,
+        download_name=f"jaldrishti_{kind}_{safe_id}.mp4" if as_dl else None,
+    )
+
+
+@app.route("/api/video/live-frame", methods=["POST"])
+def video_live_frame():
+    from video.processor import get_or_create_live_session
+    if "image" not in request.files:
+        return jsonify({"error": "No live frame uploaded"}), 400
+    try:
+        session_id = request.form.get("session_id", "default").strip() or "default"
+        img = _read_image(request.files["image"])
+        frame_rgb = np.array(img)
+        sess = get_or_create_live_session(session_id)
+        return jsonify(sess.process(frame_rgb))
+    except Exception as exc:
+        logger.warning("Live frame error: %s", exc)
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+# ------------------------------------------------------------------------------
 # GALLERY
 # ------------------------------------------------------------------------------
 
@@ -1208,6 +1349,7 @@ def status():
             "yolo": yolo_ok,
             "midas": midas_ok,
             "opencv": True,
+            "video": True,
         },
         "runtime_profile": getattr(config, "RUNTIME_PROFILE", "balanced"),
         "detection_profile": getattr(config, "DETECTION_PROFILE", "full"),
