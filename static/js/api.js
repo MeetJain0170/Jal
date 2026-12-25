@@ -15,6 +15,9 @@ async function parseJSON(res) {
   if (!res.ok && !data.error) {
     data.error = `Request failed (${res.status})`;
   }
+  if (res.status === 404 && String(data.error || '').startsWith('HTTP 404')) {
+    data.error = 'HTTP 404 - Video route not loaded by running server. Restart python api.py (or rebuild Docker) and refresh.';
+  }
   return data;
 }
 
@@ -34,25 +37,25 @@ export async function fetchSamples() {
   return parseJSON(r);
 }
 
-export async function enhance(file) {
-  const r = await fetch(`${BASE}/api/enhance`, { method: 'POST', body: makeFormData(file) });
+export async function enhance(file, signal = undefined) {
+  const r = await fetch(`${BASE}/api/enhance`, { method: 'POST', body: makeFormData(file), signal });
   return parseJSON(r);
 }
 
-export async function detect(inferenceFile, originalFile = null) {
+export async function detect(inferenceFile, originalFile = null, signal = undefined) {
   const f = makeFormData(inferenceFile);
   if (originalFile) f.append('original', originalFile);
-  const r = await fetch(`${BASE}/api/detect`, { method: 'POST', body: f });
+  const r = await fetch(`${BASE}/api/detect`, { method: 'POST', body: f, signal });
   return parseJSON(r);
 }
 
-export async function depth(file) {
-  const r = await fetch(`${BASE}/api/depth`, { method: 'POST', body: makeFormData(file) });
+export async function depth(file, signal = undefined) {
+  const r = await fetch(`${BASE}/api/depth`, { method: 'POST', body: makeFormData(file), signal });
   return parseJSON(r);
 }
 
-export async function analyzeWater(file) {
-  const r = await fetch(`${BASE}/api/analyze-water`, { method: 'POST', body: makeFormData(file) });
+export async function analyzeWater(file, signal = undefined) {
+  const r = await fetch(`${BASE}/api/analyze-water`, { method: 'POST', body: makeFormData(file), signal });
   return parseJSON(r);
 }
 
@@ -93,19 +96,66 @@ export async function dispatchN8nWebhook(payload) {
   return parseJSON(r);
 }
 
+export async function fetchVideoSamples() {
+  const r = await fetch(`${BASE}/api/video/samples`);
+  return parseJSON(r);
+}
+
+export async function startVideoUpload(file, speedProfile = 'balanced', signal = undefined) {
+  const f = new FormData();
+  f.append('video', file);
+  f.append('speed_profile', speedProfile);
+  const r = await fetch(`${BASE}/api/video/upload`, { method: 'POST', body: f, signal });
+  return parseJSON(r);
+}
+
+export async function startVideoSample(sampleId = 'subsea_rov_demo', speedProfile = 'balanced', signal = undefined) {
+  const f = new FormData();
+  f.append('sample_id', sampleId);
+  f.append('speed_profile', speedProfile);
+  const r = await fetch(`${BASE}/api/video/upload`, { method: 'POST', body: f, signal });
+  return parseJSON(r);
+}
+
+export async function cancelVideoJob(jobId) {
+  if (!jobId) return { success: false };
+  const r = await fetch(`${BASE}/api/video/cancel/${encodeURIComponent(jobId)}`, { method: 'POST' });
+  return parseJSON(r);
+}
+
+export async function fetchVideoResult(jobId, signal = undefined) {
+  const r = await fetch(`${BASE}/api/video/result/${encodeURIComponent(jobId)}`, { signal });
+  return parseJSON(r);
+}
+
+export async function sendLiveVideoFrame(blob, sessionId, signal = undefined) {
+  const f = new FormData();
+  f.append('image', blob, 'live.jpg');
+  f.append('session_id', sessionId);
+  const r = await fetch(`${BASE}/api/video/live-frame`, { method: 'POST', body: f, signal });
+  return parseJSON(r);
+}
+
 /**
  * Full 4-stage pipeline:
  * 1. Enhancement runs first so the interactive Before/After stage appears immediately.
  * 2. Detection (on enhanced output), Depth, and Water Optics run in parallel.
+ * Supports AbortSignal so dropping a new file immediately cancels stale requests.
  */
-export async function analyzeAll(file, { onEnhance, onDetect, onDepth, onWater, onError } = {}) {
+export async function analyzeAll(file, { signal, onEnhance, onDetect, onDepth, onWater, onError } = {}) {
   try {
     const wrap = (promise, cb, stage) =>
       promise
-        .then(data => cb && cb(data))
-        .catch(err => onError && onError(err, stage));
+        .then(data => {
+          if (!signal?.aborted && cb) cb(data);
+        })
+        .catch(err => {
+          if (err?.name === 'AbortError' || signal?.aborted) return;
+          if (onError) onError(err, stage);
+        });
 
-    const enhanceData = await enhance(file);
+    const enhanceData = await enhance(file, signal);
+    if (signal?.aborted) return;
     try {
       if (onEnhance) onEnhance(enhanceData);
     } catch (e) {
@@ -125,13 +175,15 @@ export async function analyzeAll(file, { onEnhance, onDetect, onDepth, onWater, 
         console.warn('[api] enhanced image conversion failed, falling back to original', e);
       }
     }
+    if (signal?.aborted) return;
 
     await Promise.all([
-      wrap(detect(inferenceFile, file), onDetect, 'detect'),
-      wrap(depth(file), onDepth, 'depth'),
-      wrap(analyzeWater(file), onWater, 'water'),
+      wrap(detect(inferenceFile, file, signal), onDetect, 'detect'),
+      wrap(depth(inferenceFile, signal), onDepth, 'depth'),
+      wrap(analyzeWater(file, signal), onWater, 'water'),
     ]);
   } catch (err) {
+    if (err?.name === 'AbortError' || signal?.aborted) return;
     if (onError) onError(err, 'enhance');
   }
 }

@@ -10,9 +10,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261224a">
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261225c">
 </head>
-<body>
+<body class="mode-consumer">
   <div class="backdrop-layer" aria-hidden="true"></div>
   <canvas id="bathymetry-canvas" aria-hidden="true"></canvas>
 
@@ -33,10 +33,14 @@
         <button class="tab-btn active" role="tab" aria-selected="true" data-tab="single">Console</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="batch">Batch</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="gallery">Gallery</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="stats">System</button>
+        <button class="tab-btn dev-only" role="tab" aria-selected="false" data-tab="stats">System</button>
       </nav>
 
       <div class="topbar-meta">
+        <div class="seg-group mode-switch" id="viewModeSwitch" role="group" aria-label="Experience mode">
+          <button type="button" class="seg-btn active" data-mode="consumer" title="Clean ocean viewer without internal model telemetry">Consumer</button>
+          <button type="button" class="seg-btn" data-mode="developer" title="Full AI model metrics, RAG sources &amp; pipeline workbench">Developer</button>
+        </div>
         <button type="button" class="btn btn-ghost btn-sm" id="btnToggleCreatures" title="Toggle animated marine life background" aria-pressed="true">
           Marine BG: ON
         </button>
@@ -44,7 +48,7 @@
           <span class="nav-kpi-label">Processed</span>
           <span class="nav-kpi-val" id="totalProcessed">0</span>
         </div>
-        <div class="nav-kpi">
+        <div class="nav-kpi dev-only">
           <span class="nav-kpi-label">Avg PSNR</span>
           <span class="nav-kpi-val" id="avgPSNR">--</span>
         </div>
@@ -64,25 +68,44 @@
           <div class="eyebrow">Subsea Optical Restoration &amp; Telemetry</div>
           <h1 class="hero-title">Restore murky subsea imagery into <em>actionable vision</em>.</h1>
           <p class="hero-lead">
-            Upload a raw underwater frame, or launch one of the curated subsea scenes, to run auto-evaluated color restoration, pixel-level marine &amp; diver detection, MiDaS monocular depth, and Dark Channel turbidity optics in a single pass.
+            Drop any raw underwater image or video anywhere on screen, or launch a 1-click subsea scene, for instant optical restoration, pixel-mask species identification, monocular depth, and telemetry.
           </p>
 
-          <dl class="spec-list">
+          <dl class="spec-list consumer-only">
             <div class="spec-item">
-              <dt>Auto-Evaluated Enhancer</dt>
-              <dd>Ancuti Pyramid + U-Net (UIQM/UCIQE Gated)</dd>
+              <dt>True-Color Restoration</dt>
+              <dd>Clears green/blue water haze &amp; restores natural reef colors</dd>
             </div>
             <div class="spec-item">
-              <dt>Open-Vocab Segmentation</dt>
-              <dd>YOLOE-11-Seg Pixel Masks + Custom Marine</dd>
+              <dt>Marine Wildlife Guide</dt>
+              <dd>Highlights fish, sharks, sea lions, turtles &amp; divers cleanly</dd>
             </div>
             <div class="spec-item">
-              <dt>Depth Topography</dt>
-              <dd>MiDaS Monocular + Zone Split</dd>
+              <dt>Smooth Video Studio</dt>
+              <dd>Flicker-free clip restoration &amp; live ROV webcam feed</dd>
             </div>
             <div class="spec-item">
-              <dt>Agentic RAG &amp; Automation</dt>
-              <dd>Maritime SOP Brief + n8n Webhook Dispatch</dd>
+              <dt>Depth &amp; Ocean Insights</dt>
+              <dd>Visibility distance, reef ecology &amp; 3D depth map</dd>
+            </div>
+          </dl>
+
+          <dl class="spec-list dev-only">
+            <div class="spec-item">
+              <dt>Image &amp; Zero-Flicker Video</dt>
+              <dd>Ancuti Pyramid + U-Net + DISFlow IIR</dd>
+            </div>
+            <div class="spec-item">
+              <dt>Pixel-Exact Species ID</dt>
+              <dd>YOLOE-11 + FathomNet + DFN-CLIP + BioCLIP</dd>
+            </div>
+            <div class="spec-item">
+              <dt>Video Tracking &amp; Recurrence</dt>
+              <dd>BoT-SORT GMC + Bidirectional Track RNN</dd>
+            </div>
+            <div class="spec-item">
+              <dt>Depth, Optics &amp; Agentic SOP</dt>
+              <dd>MiDaS + Dark Channel + Maritime RAG / n8n</dd>
             </div>
           </dl>
         </div>
@@ -96,23 +119,35 @@
                 <line x1="12" y1="3" x2="12" y2="15"/>
               </svg>
             </div>
-            <h2>Drop an underwater frame</h2>
-            <p>Full-resolution enhancement, detection, depth map &amp; optical report.</p>
-            <label for="fileInput" class="btn btn-primary">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                <polyline points="17 8 12 3 7 8"/>
-                <line x1="12" y1="3" x2="12" y2="15"/>
-              </svg>
-              Choose Image
-            </label>
-            <input type="file" id="fileInput" accept="image/*" hidden>
-            <div class="format-hint">JPG · PNG · WEBP · processed locally by your JalDrishti server</div>
+            <h2>Drop an underwater image or video</h2>
+            <p>Auto-detects media type. Drop another file anytime to switch instantly.</p>
+            <div class="intake-actions-row">
+              <label for="fileInput" class="btn btn-warm">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="17 8 12 3 7 8"/>
+                  <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+                Choose Image or Video
+              </label>
+              <button type="button" class="btn btn-warm-outline" id="btnToggleLiveCam">Live Webcam Feed</button>
+            </div>
+            <input type="file" id="fileInput" accept="image/*,video/mp4,video/webm,video/quicktime,video/x-msvideo,video/*" hidden>
+            <div class="format-hint">JPG · PNG · WEBP · MP4 · MOV · WEBM · drag, browse, or Ctrl+V paste</div>
+
+            <div class="intake-video-controls dev-only">
+              <span class="samples-title" style="font-size:0.68rem;">Video Tracking Speed</span>
+              <div class="seg-group" role="group" aria-label="Video speed profile">
+                <button type="button" class="seg-btn vid-profile-btn" data-profile="fast">Fast (4x)</button>
+                <button type="button" class="seg-btn vid-profile-btn active" data-profile="balanced">Balanced (3x)</button>
+                <button type="button" class="seg-btn vid-profile-btn" data-profile="precision">Precision (2x)</button>
+              </div>
+            </div>
           </div>
 
           <div class="samples-section" id="samplesSection">
             <div class="samples-header">
-              <span class="samples-title">Try a sample scene</span>
+              <span class="samples-title">Try a sample image or ROV video</span>
               <span class="samples-hint">1-click live pipeline</span>
             </div>
             <div class="samples-grid" id="samplesGrid"></div>
@@ -149,7 +184,7 @@
             <div class="panel-title">
               <span>Optical Restoration</span>
               <span class="panel-tag" id="activeFileLabel">--</span>
-              <span class="panel-tag" id="evalWinnerBadge" style="color:var(--accent);">Auto-Evaluated</span>
+              <span class="panel-tag dev-only" id="evalWinnerBadge" style="color:var(--accent);">Auto-Evaluated</span>
             </div>
             <div class="stage-controls">
               <div class="seg-group" role="group" aria-label="Comparison view">
@@ -161,7 +196,8 @@
 
           <div class="module-pending" id="comparePending" style="display:none;">
             <div class="spinner-ring"></div>
-            <span>Evaluating Ancuti Multi-Scale Fusion &amp; ResNet34 U-Net…</span>
+            <span class="consumer-only">Enhancing underwater clarity &amp; true reef colors…</span>
+            <span class="dev-only">Evaluating Ancuti Multi-Scale Fusion &amp; ResNet34 U-Net…</span>
           </div>
 
           <div id="compareContent" style="display:none;">
@@ -196,8 +232,24 @@
               </div>
             </div>
 
-            <!-- Benchmark Metrics Strip -->
-            <div class="metrics-strip">
+            <!-- Consumer Clarity Summary Strip -->
+            <div class="consumer-strip consumer-only" id="consumerSummaryStrip">
+              <div class="consumer-cell">
+                <span class="metric-k">Visual Restoration</span>
+                <span class="metric-v" id="conClarityVal">Color &amp; Haze Cleared</span>
+              </div>
+              <div class="consumer-cell">
+                <span class="metric-k">Identified Marine Life</span>
+                <span class="metric-v" id="conTargetsVal">Scanning scene…</span>
+              </div>
+              <div class="consumer-cell">
+                <span class="metric-k">Water Clarity</span>
+                <span class="metric-v" id="conWaterVal">Estimating visibility…</span>
+              </div>
+            </div>
+
+            <!-- Developer Benchmark Metrics Strip -->
+            <div class="metrics-strip dev-only">
               <div class="metric-cell has-tip" data-tip="Input frame dimensions (width × height).">
                 <span class="metric-k">Resolution</span>
                 <span class="metric-v" id="imgSize">--</span>
@@ -241,7 +293,8 @@
               <div class="media-frame">
                 <div class="module-pending" id="detectPending">
                   <div class="spinner-ring"></div>
-                  <span>Running hybrid YOLOv8 inference…</span>
+                  <span class="consumer-only">Identifying marine life &amp; underwater subjects…</span>
+                  <span class="dev-only">Running Stage-1 (YOLOE + FathomNet WBF) + Stage-2 CLIP…</span>
                 </div>
                 <div class="detect-stage" id="detectStage" style="display:none;">
                   <img id="annotatedImg" alt="Underwater object identification">
@@ -287,10 +340,13 @@
 
         <!-- ROW 3: Depth Topography (1fr) + Environmental Water Optics (1.15fr) -->
         <div class="telemetry-row-env">
-          <article class="panel">
+          <article class="panel is-collapsed" data-mobile-collapsible>
             <div class="panel-header">
               <div class="panel-title">Monocular Depth Topography</div>
-              <span class="panel-tag" id="depthSourceTag">MiDaS</span>
+              <div class="toolbar-actions">
+                <span class="panel-tag dev-only" id="depthSourceTag">MiDaS</span>
+                <button type="button" class="panel-collapse-btn" aria-expanded="false">Expand</button>
+              </div>
             </div>
             <div class="panel-body">
               <div class="media-frame">
@@ -320,10 +376,13 @@
             </div>
           </article>
 
-          <article class="panel">
+          <article class="panel is-collapsed" data-mobile-collapsible>
             <div class="panel-header">
               <div class="panel-title">Environmental Water Optics</div>
-              <span class="panel-tag" id="turbidityIdxTag">--</span>
+              <div class="toolbar-actions">
+                <span class="panel-tag" id="turbidityIdxTag">--</span>
+                <button type="button" class="panel-collapse-btn" aria-expanded="false">Expand</button>
+              </div>
             </div>
             <div class="panel-body">
               <div class="module-pending" id="waterPending">
@@ -382,38 +441,207 @@
           </article>
         </div>
 
-        <!-- ROW 4: AI Mission Brief (RAG + Agentic AI) & n8n Automation Dispatch -->
-        <article class="panel" id="agentBriefPanel">
+        <!-- ROW 4: AI Ocean Insights / Mission Brief -->
+        <article class="panel is-collapsed" id="agentBriefPanel" data-mobile-collapsible>
           <div class="panel-header">
             <div class="panel-title">
-              <span>AI Mission Brief · Maritime RAG Analyst</span>
-              <span class="panel-tag" id="agentModeTag">Ready</span>
+              <span class="consumer-only">AI Ocean Insights</span>
+              <span class="dev-only">AI Mission Brief · Maritime RAG Analyst</span>
+              <span class="panel-tag dev-only" id="agentModeTag">Ready</span>
             </div>
             <div class="toolbar-actions">
-              <button type="button" class="btn btn-sm" id="btnGenerateBrief">Generate AI Brief</button>
-              <button type="button" class="btn btn-primary btn-sm" id="btnDispatchN8n">Dispatch to n8n</button>
+              <button type="button" class="btn btn-sm" id="btnGenerateBrief">Refresh Insights</button>
+              <button type="button" class="btn btn-primary btn-sm dev-only" id="btnDispatchN8n">Dispatch to n8n</button>
+              <button type="button" class="panel-collapse-btn" aria-expanded="false">Expand</button>
             </div>
           </div>
           <div class="panel-body">
             <div id="agentBriefEmpty" style="color:var(--ink-2);font-size:0.86rem;">
-              Synthesizes detected marine/security classes, water optics, and Maritime RAG SOPs into an operational brief, ready to dispatch to your <strong>n8n</strong> workflow.
+              Summarizing species ecology, habitat visibility, and underwater safety guidance once analysis finishes.
             </div>
             <div id="agentBriefContent" style="display:none;">
-              <p id="agentSummaryText" style="font-size:0.92rem;color:var(--ink-1);line-height:1.6;margin-bottom:14px;"></p>
-              <div class="diag-grid" style="gap:16px;">
-                <div>
-                  <div class="panel-title" style="font-size:0.7rem;margin-bottom:8px;">Ecological &amp; Optical Notes (RAG)</div>
+              <div class="brief-highlights" id="agentHighlights"></div>
+              <p id="agentSummaryText" class="brief-summary"></p>
+              <div class="diag-grid brief-cols">
+                <div class="brief-col">
+                  <div class="panel-title brief-subhead">Marine Ecology &amp; Clarity</div>
                   <div class="recommend-list" id="agentEcoList"></div>
                 </div>
-                <div>
-                  <div class="panel-title" style="font-size:0.7rem;margin-bottom:8px;">Operational Actions</div>
+                <div class="brief-col">
+                  <div class="panel-title brief-subhead">Practical Guidance &amp; Safety</div>
                   <div class="recommend-list" id="agentOpsList"></div>
                 </div>
               </div>
-              <div class="module-list" id="agentRagRefs" style="margin-top:14px;margin-bottom:0;"></div>
+              <div class="module-list dev-only" id="agentRagRefs" style="margin-top:14px;margin-bottom:0;"></div>
             </div>
           </div>
         </article>
+      </section>
+
+      <!-- ═══════════ UNIFIED VIDEO & LIVE FEED WORKSPACE (INSIDE HOME CONSOLE) ═══════════ -->
+      <!-- Live Webcam / Virtual ROV Feed Panel -->
+      <article class="panel" id="vidLivePanel" style="display:none;margin-bottom:20px;">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span>Live ROV / Webcam Feed</span>
+            <span class="panel-tag" id="vidLiveLatency" style="color:var(--accent-warm);">-- ms</span>
+            <span class="panel-tag" id="vidLiveCount">0 tracks</span>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-warm-outline btn-sm" id="btnStopLiveCam">Stop Feed</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnLiveNewMedia">Home Intake</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="vid-live-grid">
+            <video id="vidLiveCam" autoplay playsinline muted class="vid-live-raw"></video>
+            <div class="vid-live-stage">
+              <img id="vidLiveOutput" alt="Restored live feed" class="vid-live-img">
+              <canvas id="vidLiveHudCanvas" class="vid-hud-canvas"></canvas>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- Live SSE Processing Telemetry Card -->
+      <article class="panel" id="videoProcessingCard" style="display:none;margin-bottom:20px;">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span id="vidProgStage">Initializing pipeline...</span>
+            <span class="panel-tag" id="vidProgPct" style="color:var(--accent-warm);">0%</span>
+          </div>
+          <div class="toolbar-actions">
+            <span class="panel-tag" id="vidProgFps">-- FPS</span>
+            <span class="panel-tag dev-only" id="vidProgUiQM">--</span>
+            <span class="panel-tag" id="vidProgTracks">0 active</span>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnCancelVideoJob">Cancel</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="progress-track" style="margin-bottom:14px;">
+            <div class="progress-fill" id="vidProgFill" style="width:0%"></div>
+          </div>
+          <div class="vid-proc-grid">
+            <img id="vidProgPreview" alt="Live keyframe preview" class="vid-proc-preview" style="display:none;">
+            <div>
+              <div class="panel-title" style="font-size:0.7rem;margin-bottom:8px;">Live Ecological MaxN Discovery</div>
+              <div class="module-list" id="vidLiveMaxN" style="margin-bottom:0;"></div>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- Completed Video Interactive Workspace -->
+      <section class="results-stack" id="videoWorkspace" style="display:none;">
+        <div class="pipeline-toolbar">
+          <div class="pipeline-steps" aria-label="Video pipeline summary">
+            <div class="pipeline-step done"><span class="pipe-dot"></span><span>Zero-Flicker Restored</span></div>
+            <span class="pipe-arrow dev-only" aria-hidden="true">›</span>
+            <div class="pipeline-step done dev-only"><span class="pipe-dot"></span><span>BoT-SORT GMC</span></div>
+            <span class="pipe-arrow dev-only" aria-hidden="true">›</span>
+            <div class="pipeline-step done dev-only"><span class="pipe-dot"></span><span>Bidirectional RNN</span></div>
+            <span class="pipe-arrow consumer-only" aria-hidden="true">›</span>
+            <div class="pipeline-step done consumer-only"><span class="pipe-dot"></span><span>Species Tracked</span></div>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-sm" id="btnVidToggleMasks">Masks: ON</button>
+            <button type="button" class="btn btn-sm" id="btnVidToggleTrails">Trails: ON</button>
+            <a class="btn btn-sm" id="btnDownloadRestoredVideo" href="#" download>Restored MP4</a>
+            <a class="btn btn-primary btn-sm" id="btnDownloadAnnotatedVideo" href="#" download>Tracked + Restored MP4</a>
+            <button type="button" class="btn btn-warm btn-sm" id="btnVideoAnalyzeAnother">New Media</button>
+          </div>
+        </div>
+
+        <article class="panel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span>Synchronized Before / After Video Stage</span>
+              <span class="panel-tag" id="vidActiveFilename">--</span>
+              <span class="panel-tag" id="vidTimeReadout">00:00.0 / 00:00.0</span>
+            </div>
+            <div class="toolbar-actions dev-only">
+              <div class="seg-group" role="group" aria-label="Speed preset for next clip">
+                <button type="button" class="seg-btn vid-profile-btn" data-profile="fast">Fast</button>
+                <button type="button" class="seg-btn vid-profile-btn active" data-profile="balanced">Balanced</button>
+                <button type="button" class="seg-btn vid-profile-btn" data-profile="precision">Precision</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Dual-Video Split Scrubber + 60fps Canvas HUD -->
+          <div class="vid-stage-wrap">
+            <div class="vid-compare-stage" id="vidCompareStage">
+              <video id="vidEnh" class="vid-layer" playsinline muted></video>
+              <video id="vidRaw" class="vid-layer vid-layer-raw" playsinline muted></video>
+              <canvas id="vidHudCanvas" class="vid-hud-canvas"></canvas>
+              <div class="compare-pill left">Raw Input</div>
+              <div class="compare-pill right">Zero-Flicker Restored</div>
+              <div class="compare-divider" id="vidSplitLine" style="left:50%;"></div>
+              <div class="compare-knob" id="vidSplitKnob" style="left:50%;" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="16" height="16">
+                  <polyline points="8 6 2 12 8 18"/><polyline points="16 6 22 12 16 18"/>
+                </svg>
+              </div>
+            </div>
+
+            <!-- Playback Transport Bar -->
+            <div class="vid-transport">
+              <button type="button" class="btn btn-primary btn-sm" id="btnVidPlayPause">Play</button>
+              <input type="range" id="vidSeekRange" class="vid-seek" min="0" max="1000" value="0" aria-label="Seek video timeline">
+              <div class="seg-group">
+                <button type="button" class="seg-btn vid-rate-btn" data-rate="0.5">0.5x</button>
+                <button type="button" class="seg-btn vid-rate-btn active" data-rate="1">1x</button>
+                <button type="button" class="seg-btn vid-rate-btn" data-rate="1.5">1.5x</button>
+              </div>
+              <span class="panel-tag">Threat: <strong id="vidLiveThreat">0 (Green)</strong></span>
+              <span class="panel-tag">Vis: <strong id="vidLiveVis">--</strong></span>
+            </div>
+          </div>
+
+          <!-- Video Metrics Strip (Developer Workbench) -->
+          <div class="metrics-strip dev-only">
+            <div class="metric-cell"><span class="metric-k">Resolution</span><span class="metric-v" id="vidMetaRes">--</span></div>
+            <div class="metric-cell"><span class="metric-k">Duration</span><span class="metric-v" id="vidMetaDur">--</span></div>
+            <div class="metric-cell"><span class="metric-k">Throughput</span><span class="metric-v" id="vidMetaSpeed">--</span></div>
+            <div class="metric-cell"><span class="metric-k">Mean Delta UIQM</span><span class="metric-v" id="vidMetaUiQM">--</span></div>
+            <div class="metric-cell"><span class="metric-k">Unique Tracks</span><span class="metric-v" id="vidMetaTracks">0</span></div>
+            <div class="metric-cell"><span class="metric-k">Stage-2 Keyframes</span><span class="metric-v" id="vidMetaKeyframes">0</span></div>
+            <div class="metric-cell"><span class="metric-k">Scene Cuts</span><span class="metric-v" id="vidMetaCuts">0</span></div>
+          </div>
+        </article>
+
+        <!-- Track Swimlanes + Ecological MaxN Pair -->
+        <div class="telemetry-row-detect">
+          <article class="panel is-collapsed" data-mobile-collapsible>
+            <div class="panel-header">
+              <div class="panel-title">Interactive Track Swimlanes (Click to Jump)</div>
+              <div class="toolbar-actions">
+                <span class="panel-tag dev-only">Bi-RNN Smoothed</span>
+                <button type="button" class="panel-collapse-btn" aria-expanded="false">Expand</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="swimlane-list" id="vidSwimlanes"></div>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-header">
+              <div class="panel-title">Ecological MaxN &amp; Automation</div>
+              <div class="toolbar-actions">
+                <button type="button" class="btn btn-sm" id="btnVidAgentBrief">AI Summary</button>
+                <button type="button" class="btn btn-warm btn-sm dev-only" id="btnVidDispatchN8n">Dispatch n8n</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="maxn-list" id="vidMaxNList"></div>
+              <div id="vidBriefBox" style="display:none;margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle);">
+                <div class="panel-title" style="font-size:0.7rem;margin-bottom:6px;">Maritime RAG Video Summary</div>
+                <p id="vidBriefSummary" style="font-size:0.86rem;color:var(--ink-1);line-height:1.55;"></p>
+              </div>
+            </div>
+          </article>
+        </div>
       </section>
     </main>
 
@@ -535,15 +763,31 @@
     </footer>
   </div>
 
+  <!-- Global Full-Viewport Drop-to-Switch Veil -->
+  <div class="global-drop-overlay" id="globalDropOverlay" aria-hidden="true">
+    <div class="global-drop-box">
+      <h3>Drop Image or Video to Switch</h3>
+      <p>Instantly cancels any active run and analyzes your new underwater media.</p>
+    </div>
+  </div>
+
+  <!-- Sticky Mobile Quick-Action Dock (shown <=767px when media is active) -->
+  <div class="mobile-dock" id="mobileActionDock">
+    <button type="button" class="btn btn-warm" id="btnMobileNewMedia">New Media</button>
+    <button type="button" class="btn" id="btnMobilePrimaryAction">Export PNG</button>
+  </div>
+
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
 
   <script type="module">
-    import { initAnimation } from '/static/js/animation.js?v=20261221b';
-    import { initUI } from '/static/js/ui.js?v=20261221b';
+    import { initAnimation } from '/static/js/animation.js?v=20261225c';
+    import { initUI } from '/static/js/ui.js?v=20261225f';
+    import { initVideoConsole } from '/static/js/video.js?v=20261225f';
 
     document.addEventListener('DOMContentLoaded', () => {
       initAnimation();
       initUI();
+      initVideoConsole();
     });
   </script>
 </body>

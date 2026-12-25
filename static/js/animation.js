@@ -1,13 +1,11 @@
 /**
- * animation.js | Bathymetric Contours + Interactive Marine Life
+ * animation.js | Bathymetric Contours + 60fps Vibrant Marine Ecosystem
  * ─────────────────────────────────────────────────────────────────────────────
- * Single 30fps-capped requestAnimationFrame loop driving:
- *   • Subtle bathymetric depth contour lines
- *   • Cute interactive marine creatures (fish, jellyfish, manta, shark, school, octopus)
- *     with cursor-flee physics, parallax depth layers, and rising bubble trails
- *
- * Automatically pauses when the browser tab is hidden and respects
- * prefers-reduced-motion. Toggleable via window.setMarineBgEnabled(bool).
+ * High-efficiency requestAnimationFrame loop running at native display refresh:
+ *   - Capped canvas DPR (<=1.5) & zero per-frame gradient/clip allocations
+ *   - Pre-baked bioluminescent glow sprite + pre-computed creature color shades
+ *   - 32 vibrant reef creatures (tangs, chromis, schools, jellyfish, sea turtles,
+ *     manta rays, sharks, octopuses) with delta-time cursor evasion & parallax
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
@@ -16,7 +14,7 @@ export function initAnimation() {
   if (!canvas) return;
 
   const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { alpha: true });
   if (!ctx) return;
 
   let creaturesEnabled = !prefersReduced;
@@ -27,7 +25,7 @@ export function initAnimation() {
 
   let width = 0;
   let height = 0;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
   function resize() {
     width = window.innerWidth;
@@ -42,328 +40,370 @@ export function initAnimation() {
   resize();
   window.addEventListener('resize', resize, { passive: true });
 
-  const cursor = { x: width * 0.5, y: height * 0.5 };
+  const cursor = { x: width * 0.5, y: height * 0.5, active: false };
   window.addEventListener('mousemove', (e) => {
     cursor.x = e.clientX;
     cursor.y = e.clientY;
+    cursor.active = true;
   }, { passive: true });
 
-  /* ── Helpers ── */
+  /* ── Helpers & Color Pre-Computation (0 runtime gradient allocations) ── */
   const lerp = (a, b, t) => a + (b - a) * t;
-  function lighten(hex, amt) {
+  function shiftHex(hex, amt) {
+    const r = Math.max(0, Math.min(255, parseInt(hex.slice(1, 3), 16) + amt));
+    const g = Math.max(0, Math.min(255, parseInt(hex.slice(3, 5), 16) + amt));
+    const b = Math.max(0, Math.min(255, parseInt(hex.slice(5, 7), 16) + amt));
+    return `rgb(${r},${g},${b})`;
+  }
+  function hexToRgba(hex, alpha) {
     const r = parseInt(hex.slice(1, 3), 16);
     const g = parseInt(hex.slice(3, 5), 16);
     const b = parseInt(hex.slice(5, 7), 16);
-    return `rgba(${Math.min(255, r + amt)},${Math.min(255, g + amt)},${Math.min(255, b + amt)},1)`;
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+
+  // Pre-rendered bioluminescent halo sprite (stamped via fast drawImage)
+  const haloCanvas = document.createElement('canvas');
+  haloCanvas.width = 96;
+  haloCanvas.height = 96;
+  const hctx = haloCanvas.getContext('2d');
+  if (hctx) {
+    const g = hctx.createRadialGradient(48, 48, 4, 48, 48, 48);
+    g.addColorStop(0, 'rgba(56, 232, 212, 0.24)');
+    g.addColorStop(0.5, 'rgba(56, 189, 248, 0.08)');
+    g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    hctx.fillStyle = g;
+    hctx.fillRect(0, 0, 96, 96);
   }
 
   /* ── Bubble Pool ── */
-  const POOL_SIZE = 70;
+  const POOL_SIZE = 76;
   function makeBubble(ambient) {
     return {
       active: true,
       ambient,
       x: Math.random() * (width || 1440),
       y: ambient ? Math.random() * (height || 900) : 0,
-      r: ambient ? 1 + Math.random() * 2.4 : 0.6 + Math.random() * 1.5,
-      speed: ambient ? 0.25 + Math.random() * 0.45 : 0.45 + Math.random() * 0.55,
-      drift: (Math.random() - 0.5) * 0.25,
-      alpha: ambient ? 0.06 + Math.random() * 0.14 : 0.16 + Math.random() * 0.18,
-      life: ambient ? Infinity : 1200 + Math.random() * 800,
+      r: ambient ? 0.9 + Math.random() * 2.2 : 0.7 + Math.random() * 1.4,
+      speed: ambient ? 0.30 + Math.random() * 0.45 : 0.50 + Math.random() * 0.55,
+      drift: (Math.random() - 0.5) * 0.22,
+      alpha: ambient ? 0.08 + Math.random() * 0.14 : 0.22,
+      life: ambient ? Infinity : 1100 + Math.random() * 700,
       born: performance.now(),
       wobble: Math.random() * Math.PI * 2,
-      wobbleSpeed: 0.02 + Math.random() * 0.02,
+      wobbleSpeed: 0.025 + Math.random() * 0.02,
     };
   }
   const bubbles = Array.from({ length: POOL_SIZE }, () => makeBubble(true));
 
   function spawnFishBubble(x, y, size) {
-    const b = bubbles.find(item => !item.active || (!item.ambient && performance.now() - item.born > item.life));
+    const now = performance.now();
+    const b = bubbles.find(item => !item.active || (!item.ambient && now - item.born > item.life));
     if (!b) return;
-    Object.assign(b, {
-      active: true,
-      ambient: false,
-      x,
-      y,
-      r: 0.6 + size * 0.03,
-      speed: 0.4 + Math.random() * 0.5,
-      drift: (Math.random() - 0.5) * 0.35,
-      alpha: 0.22,
-      life: 1100 + Math.random() * 700,
-      born: performance.now(),
-      wobble: Math.random() * Math.PI * 2,
-      wobbleSpeed: 0.03,
-    });
+    b.active = true;
+    b.ambient = false;
+    b.x = x;
+    b.y = y;
+    b.r = 0.65 + size * 0.028;
+    b.speed = 0.42 + Math.random() * 0.45;
+    b.drift = (Math.random() - 0.5) * 0.3;
+    b.alpha = 0.24;
+    b.life = 1000 + Math.random() * 650;
+    b.born = now;
+    b.wobble = Math.random() * Math.PI * 2;
+    b.wobbleSpeed = 0.032;
   }
 
-  /* ── Creature Primitives (anatomically detailed & bioluminescent) ── */
+  /* ── Vibrant Reef Color Palettes (Harmonized with 60-30-10 Ocean System) ── */
   const PALETTES = {
-    fish:      ['#1e96b8', '#1582a2', '#20a8a8', '#179bb0', '#2aa8bc'],
-    jellyfish: ['#2dd4bf', '#38bdf8', '#22d3ee', '#67e8f9'],
-    manta:     ['#145e7d', '#114d69', '#196f91'],
-    shark:     ['#285b75', '#214c63', '#2e6782'],
-    school:    ['#22b8cf', '#1ea4bd', '#32c5d8'],
-    octopus:   ['#4c62a8', '#3c5496', '#5668ad'],
+    fish: [
+      { body: '#ff7b54', fin: '#ffb26b', belly: '#ffd8a8', stripe: 'rgba(18,28,45,0.22)' }, // Clown / Coral Tang
+      { body: '#2dd4bf', fin: '#5eead4', belly: '#ccf7f2', stripe: 'rgba(8,36,48,0.20)' },  // Seafoam Chromis
+      { body: '#38bdf8', fin: '#fbbf24', belly: '#bae6fd', stripe: 'rgba(12,24,52,0.26)' }, // Royal Blue Tang (Yellow Fin)
+      { body: '#fbbf24', fin: '#fde68a', belly: '#fef3c7', stripe: 'rgba(42,24,8,0.22)' },  // Golden Butterflyfish
+      { body: '#fb7185', fin: '#fda4af', belly: '#ffe4e6', stripe: 'rgba(40,12,26,0.20)' }, // Rose Reef Anthias
+      { body: '#34d399', fin: '#6ee7b7', belly: '#d1fae5', stripe: 'rgba(8,40,30,0.20)' },  // Emerald Wrasse
+    ],
+    jellyfish: [
+      { body: '#2dd4bf', fin: '#99f6e4', belly: '#e6fffb', glow: 'rgba(45,212,191,0.22)' },
+      { body: '#38bdf8', fin: '#bae6fd', belly: '#f0f9ff', glow: 'rgba(56,189,248,0.22)' },
+      { body: '#a78bfa', fin: '#ddd6fe', belly: '#f5f3ff', glow: 'rgba(167,139,250,0.24)' },
+      { body: '#f472b6', fin: '#fbcfe8', belly: '#fdf2f8', glow: 'rgba(244,114,182,0.22)' },
+    ],
+    manta: [
+      { body: '#146282', fin: '#38bdf8', belly: '#bae6fd' },
+      { body: '#17758a', fin: '#2dd4bf', belly: '#ccfbf1' },
+    ],
+    shark: [
+      { body: '#2b617d', fin: '#3b7999', belly: '#d8ecf2' },
+      { body: '#23526b', fin: '#346b87', belly: '#cbe5ee' },
+    ],
+    turtle: [
+      { body: '#158068', fin: '#2dd4bf', belly: '#fde68a' },
+      { body: '#1b6e78', fin: '#38bdf8', belly: '#fed7aa' },
+    ],
+    school: [
+      { body: '#22d3ee', fin: '#67e8f9', belly: '#cffafe', stripe: 'rgba(8,36,48,0.16)' },
+      { body: '#fbbf24', fin: '#fde047', belly: '#fef9c3', stripe: 'rgba(30,20,6,0.16)' },
+      { body: '#fb7185', fin: '#fda4af', belly: '#ffe4e6', stripe: 'rgba(35,10,20,0.16)' },
+      { body: '#34d399', fin: '#6ee7b7', belly: '#d1fae5', stripe: 'rgba(6,36,24,0.16)' },
+    ],
+    octopus: [
+      { body: '#7c5cbf', fin: '#a78bfa', belly: '#ede9fe' },
+      { body: '#e0647a', fin: '#fda4af', belly: '#ffe4e6' },
+    ],
   };
 
   const LAYER_PROPS = [
-    { alphaScale: 0.45, speedScale: 0.65, sizeScale: 0.62 },
-    { alphaScale: 0.72, speedScale: 0.85, sizeScale: 0.85 },
-    { alphaScale: 0.94, speedScale: 1.0,  sizeScale: 1.02 },
+    { alphaScale: 0.42, speedScale: 0.62, sizeScale: 0.58 },
+    { alphaScale: 0.72, speedScale: 0.85, sizeScale: 0.84 },
+    { alphaScale: 0.96, speedScale: 1.04, sizeScale: 1.02 },
   ];
 
-  function drawFish(x, y, size, color, facingLeft, alpha, phase, tilt) {
+  function drawFish(x, y, size, pal, facingLeft, alpha, phase, tilt) {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(x, y);
     if (facingLeft) ctx.scale(-1, 1);
     ctx.rotate(tilt * (facingLeft ? -1 : 1));
 
-    const tailSweep = Math.sin(phase * 1.15) * size * 0.24;
-    const finFlutter = Math.sin(phase * 1.4) * size * 0.06;
+    const tailSweep = Math.sin(phase * 1.2) * size * 0.24;
+    const finFlutter = Math.sin(phase * 1.5) * size * 0.06;
 
-    // Forked caudal (tail) fin
+    // Forked caudal fin
     ctx.beginPath();
     ctx.moveTo(-size * 0.48, 0);
     ctx.quadraticCurveTo(-size * 0.72, -size * 0.14 + tailSweep * 0.5, -size * 0.98, -size * 0.30 + tailSweep);
-    ctx.quadraticCurveTo(-size * 0.80, tailSweep * 0.35, -size * 0.76, tailSweep * 0.2);
-    ctx.quadraticCurveTo(-size * 0.80, tailSweep * 0.35, -size * 0.96, size * 0.28 + tailSweep);
+    ctx.quadraticCurveTo(-size * 0.78, tailSweep * 0.25, -size * 0.96, size * 0.28 + tailSweep);
     ctx.quadraticCurveTo(-size * 0.72, size * 0.14 + tailSweep * 0.5, -size * 0.48, 0);
-    ctx.closePath();
-    ctx.fillStyle = lighten(color, 10);
-    ctx.globalAlpha = alpha * 0.82;
+    ctx.fillStyle = pal.fin;
+    ctx.globalAlpha = alpha * 0.86;
     ctx.fill();
     ctx.globalAlpha = alpha;
 
-    // Dorsal fin
+    // Dorsal + anal fins
     ctx.beginPath();
     ctx.moveTo(-size * 0.16, -size * 0.20);
-    ctx.quadraticCurveTo(size * 0.04, -size * 0.44, size * 0.22, -size * 0.20);
-    ctx.closePath();
-    ctx.fillStyle = lighten(color, 26);
+    ctx.quadraticCurveTo(size * 0.04, -size * 0.45, size * 0.22, -size * 0.20);
+    ctx.fillStyle = pal.fin;
     ctx.fill();
 
-    // Anal fin
     ctx.beginPath();
     ctx.moveTo(-size * 0.26, size * 0.15);
-    ctx.quadraticCurveTo(-size * 0.14, size * 0.30, -size * 0.02, size * 0.18);
-    ctx.closePath();
-    ctx.fillStyle = lighten(color, 18);
+    ctx.quadraticCurveTo(-size * 0.14, size * 0.31, -size * 0.02, size * 0.18);
     ctx.fill();
 
-    // Streamlined fusiform body (Bezier silhouette)
-    const bodyGrad = ctx.createLinearGradient(0, -size * 0.24, 0, size * 0.24);
-    bodyGrad.addColorStop(0, lighten(color, 40));
-    bodyGrad.addColorStop(0.45, color);
-    bodyGrad.addColorStop(1, lighten(color, -18));
-
+    // Fusiform body
     ctx.beginPath();
-    ctx.moveTo(size * 0.56, 0); // snout
+    ctx.moveTo(size * 0.56, 0);
     ctx.bezierCurveTo(size * 0.42, -size * 0.22, size * 0.02, -size * 0.28, -size * 0.52, -size * 0.04);
     ctx.lineTo(-size * 0.52, size * 0.04);
     ctx.bezierCurveTo(size * 0.02, size * 0.28, size * 0.42, size * 0.22, size * 0.56, 0);
-    ctx.closePath();
-    ctx.fillStyle = bodyGrad;
+    ctx.fillStyle = pal.body;
     ctx.fill();
 
-    // Iridescent lateral sheen & subtle reef bands
-    ctx.save();
-    ctx.clip();
-    ctx.fillStyle = 'rgba(220, 250, 255, 0.10)';
+    // Iridescent belly highlight (no clip allocation!)
     ctx.beginPath();
-    ctx.ellipse(size * 0.08, size * 0.03, size * 0.36, size * 0.09, 0, 0, Math.PI * 2);
+    ctx.ellipse(size * 0.04, size * 0.07, size * 0.36, size * 0.10, 0, 0, Math.PI * 2);
+    ctx.fillStyle = pal.belly;
+    ctx.globalAlpha = alpha * 0.34;
     ctx.fill();
-    ctx.strokeStyle = 'rgba(0, 20, 35, 0.16)';
-    ctx.lineWidth = Math.max(1, size * 0.045);
-    [-0.18, -0.02, 0.14].forEach((bx) => {
+
+    // Reef bands
+    if (pal.stripe) {
+      ctx.strokeStyle = pal.stripe;
+      ctx.lineWidth = Math.max(1, size * 0.045);
+      ctx.globalAlpha = alpha * 0.65;
       ctx.beginPath();
-      ctx.moveTo(size * bx, -size * 0.26);
-      ctx.quadraticCurveTo(size * (bx - 0.04), 0, size * bx, size * 0.26);
+      ctx.moveTo(size * 0.12, -size * 0.18);
+      ctx.quadraticCurveTo(size * 0.08, 0, size * 0.12, size * 0.18);
+      ctx.moveTo(-size * 0.10, -size * 0.17);
+      ctx.quadraticCurveTo(-size * 0.14, 0, -size * 0.10, size * 0.17);
       ctx.stroke();
-    });
-    ctx.restore();
+    }
 
     // Pectoral fin
+    ctx.globalAlpha = alpha * 0.85;
     ctx.beginPath();
     ctx.moveTo(size * 0.18, size * 0.05);
     ctx.quadraticCurveTo(size * 0.02, size * 0.24 + finFlutter, -size * 0.04, size * 0.14 + finFlutter);
     ctx.closePath();
-    ctx.fillStyle = lighten(color, 30);
-    ctx.globalAlpha = alpha * 0.78;
+    ctx.fillStyle = pal.fin;
     ctx.fill();
+
+    // Crisp eye
     ctx.globalAlpha = alpha;
-
-    // Gill operculum arc
     ctx.beginPath();
-    ctx.arc(size * 0.22, 0, size * 0.14, -0.8, 0.9);
-    ctx.strokeStyle = 'rgba(0, 20, 35, 0.35)';
-    ctx.lineWidth = Math.max(0.8, size * 0.022);
-    ctx.stroke();
-
-    // Realistic eye (iris + pupil + highlight)
-    ctx.beginPath();
-    ctx.arc(size * 0.36, -size * 0.04, size * 0.068, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(200, 240, 250, 0.78)';
+    ctx.arc(size * 0.36, -size * 0.04, size * 0.066, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(225, 248, 255, 0.88)';
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(size * 0.37, -size * 0.04, size * 0.044, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(2, 12, 22, 0.95)';
+    ctx.arc(size * 0.37, -size * 0.04, size * 0.042, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(4, 14, 24, 0.96)';
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(size * 0.385, -size * 0.055, size * 0.018, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-    ctx.fill();
-
-    ctx.restore();
-  }
-
-  function drawJellyfish(x, y, size, color, alpha, phase) {
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    // Authentic swimming pulse: quick contraction, slow graceful glide
-    const pulse = Math.sin(phase * 0.85);
-    const bellW = size * (0.52 - pulse * 0.07);
-    const bellH = size * (0.40 + pulse * 0.06);
-    const bob = -pulse * size * 0.07;
-    ctx.translate(x, y + bob);
-
-    // Soft bioluminescent aura
-    const aura = ctx.createRadialGradient(0, -bellH * 0.25, size * 0.05, 0, 0, size * 0.95);
-    aura.addColorStop(0, 'rgba(45, 212, 191, 0.16)');
-    aura.addColorStop(0.55, 'rgba(56, 189, 248, 0.06)');
-    aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = aura;
-    ctx.beginPath();
-    ctx.arc(0, 0, size * 0.95, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Marginal tentacles (10 fine trailing filaments behind bell)
-    for (let i = 0; i < 10; i++) {
-      const frac = i / 9 - 0.5;
-      const tx = frac * bellW * 1.75;
-      const len = size * (0.88 + Math.sin(i * 1.9) * 0.28);
-      const w1 = Math.sin(phase * 0.9 + i * 0.7) * size * 0.14;
-      const w2 = Math.sin(phase * 0.9 + i * 0.7 - 1.3) * size * 0.22;
-      ctx.beginPath();
-      ctx.moveTo(tx, bellH * 0.06);
-      ctx.bezierCurveTo(
-        tx + w1, len * 0.35,
-        tx + w2, len * 0.70,
-        tx + w2 * 1.15, len
-      );
-      ctx.strokeStyle = lighten(color, 45);
-      ctx.lineWidth = (i % 2 === 0) ? 1.1 : 0.7;
-      ctx.globalAlpha = alpha * (0.32 + (1 - Math.abs(frac)) * 0.25);
-      ctx.stroke();
-    }
-
-    // 4 ruffled central oral arms (ribbon-like, thicker & brighter)
-    for (let i = 0; i < 4; i++) {
-      const ox = (i - 1.5) * bellW * 0.26;
-      const armLen = size * (0.68 + (i % 2) * 0.14);
-      const sw1 = Math.sin(phase + i * 1.1) * size * 0.12;
-      const sw2 = Math.cos(phase * 0.8 + i * 1.4) * size * 0.16;
-      ctx.beginPath();
-      ctx.moveTo(ox, bellH * 0.04);
-      ctx.bezierCurveTo(ox + sw1, armLen * 0.38, ox - sw2, armLen * 0.72, ox + sw2 * 0.6, armLen);
-      ctx.strokeStyle = lighten(color, 70);
-      ctx.lineWidth = Math.max(1.6, size * 0.055);
-      ctx.lineCap = 'round';
-      ctx.globalAlpha = alpha * 0.52;
-      ctx.stroke();
-    }
-
-    // Translucent bell umbrella dome with scalloped rim
-    ctx.globalAlpha = alpha;
-    const bellGrad = ctx.createRadialGradient(0, -bellH * 0.35, bellW * 0.08, 0, 0, bellW * 1.15);
-    bellGrad.addColorStop(0, 'rgba(210, 252, 255, 0.55)');
-    bellGrad.addColorStop(0.45, lighten(color, 35));
-    bellGrad.addColorStop(0.85, color);
-    bellGrad.addColorStop(1, 'rgba(14, 70, 100, 0.25)');
-
-    ctx.beginPath();
-    ctx.moveTo(-bellW, 0);
-    ctx.bezierCurveTo(-bellW * 0.95, -bellH * 1.25, bellW * 0.95, -bellH * 1.25, bellW, 0);
-    // Scalloped lower margin
-    const scallops = 6;
-    for (let s = scallops; s >= 1; s--) {
-      const xStart = -bellW + ((2 * bellW) * s) / scallops;
-      const xEnd = -bellW + ((2 * bellW) * (s - 1)) / scallops;
-      const xMid = (xStart + xEnd) * 0.5;
-      ctx.quadraticCurveTo(xMid, bellH * 0.16, xEnd, 0);
-    }
-    ctx.closePath();
-    ctx.globalAlpha = alpha * 0.72;
-    ctx.fillStyle = bellGrad;
-    ctx.fill();
-
-    // Glowing rim edge
-    ctx.strokeStyle = 'rgba(180, 250, 255, 0.55)';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    // Inner glowing clover gonads (classic moon-jellyfish detail)
-    ctx.globalAlpha = alpha * 0.55;
-    [-0.18, 0.18].forEach((gx) => {
-      ctx.beginPath();
-      ctx.ellipse(bellW * gx, -bellH * 0.42, bellW * 0.13, bellH * 0.16, gx * 1.4, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(220, 255, 252, 0.7)';
-      ctx.fill();
-    });
-
-    // Specular dome highlight
-    ctx.globalAlpha = alpha * 0.38;
-    ctx.beginPath();
-    ctx.ellipse(-bellW * 0.25, -bellH * 0.62, bellW * 0.28, bellH * 0.12, -0.35, 0, Math.PI * 2);
+    ctx.arc(size * 0.385, -size * 0.055, size * 0.017, 0, Math.PI * 2);
     ctx.fillStyle = '#ffffff';
     ctx.fill();
 
     ctx.restore();
   }
 
-  function drawManta(x, y, size, color, facingLeft, alpha, phase) {
+  function drawJellyfish(x, y, size, pal, alpha, phase) {
+    ctx.save();
+    const pulse = Math.sin(phase * 0.9);
+    const bellW = size * (0.52 - pulse * 0.07);
+    const bellH = size * (0.40 + pulse * 0.06);
+    const bob = -pulse * size * 0.07;
+    ctx.translate(x, y + bob);
+
+    // Pre-baked halo sprite (fast drawImage)
+    ctx.globalAlpha = alpha * 0.55;
+    ctx.drawImage(haloCanvas, -size * 0.95, -size * 0.95, size * 1.9, size * 1.9);
+
+    // 7 fine trailing tentacles (batched)
+    ctx.strokeStyle = pal.fin;
+    ctx.lineWidth = 0.9;
+    ctx.globalAlpha = alpha * 0.42;
+    ctx.beginPath();
+    for (let i = 0; i < 7; i++) {
+      const frac = i / 6 - 0.5;
+      const tx = frac * bellW * 1.7;
+      const len = size * (0.86 + Math.sin(i * 1.9) * 0.25);
+      const w1 = Math.sin(phase * 0.95 + i * 0.7) * size * 0.14;
+      const w2 = Math.sin(phase * 0.95 + i * 0.7 - 1.3) * size * 0.22;
+      ctx.moveTo(tx, bellH * 0.06);
+      ctx.bezierCurveTo(tx + w1, len * 0.35, tx + w2, len * 0.70, tx + w2 * 1.15, len);
+    }
+    ctx.stroke();
+
+    // 3 ruffled oral arms
+    ctx.lineWidth = Math.max(1.5, size * 0.052);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = pal.belly;
+    ctx.globalAlpha = alpha * 0.56;
+    ctx.beginPath();
+    for (let i = 0; i < 3; i++) {
+      const ox = (i - 1) * bellW * 0.32;
+      const armLen = size * (0.68 + (i % 2) * 0.14);
+      const sw1 = Math.sin(phase + i * 1.1) * size * 0.12;
+      const sw2 = Math.cos(phase * 0.8 + i * 1.4) * size * 0.15;
+      ctx.moveTo(ox, bellH * 0.04);
+      ctx.bezierCurveTo(ox + sw1, armLen * 0.38, ox - sw2, armLen * 0.72, ox + sw2 * 0.6, armLen);
+    }
+    ctx.stroke();
+
+    // Scalloped translucent dome
+    ctx.beginPath();
+    ctx.moveTo(-bellW, 0);
+    ctx.bezierCurveTo(-bellW * 0.95, -bellH * 1.25, bellW * 0.95, -bellH * 1.25, bellW, 0);
+    for (let s = 5; s >= 1; s--) {
+      const xStart = -bellW + ((2 * bellW) * s) / 5;
+      const xEnd = -bellW + ((2 * bellW) * (s - 1)) / 5;
+      ctx.quadraticCurveTo((xStart + xEnd) * 0.5, bellH * 0.15, xEnd, 0);
+    }
+    ctx.closePath();
+    ctx.globalAlpha = alpha * 0.72;
+    ctx.fillStyle = pal.body;
+    ctx.fill();
+    ctx.strokeStyle = pal.belly;
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+
+    // Inner glow dome highlight
+    ctx.globalAlpha = alpha * 0.45;
+    ctx.beginPath();
+    ctx.ellipse(0, -bellH * 0.48, bellW * 0.48, bellH * 0.24, 0, 0, Math.PI * 2);
+    ctx.fillStyle = pal.belly;
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawSeaTurtle(x, y, size, pal, facingLeft, alpha, phase) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y + Math.sin(phase * 0.5) * size * 0.04);
+    if (facingLeft) ctx.scale(-1, 1);
+
+    const strokeFlip = Math.sin(phase * 0.75) * size * 0.22;
+    // Front wing-like flippers
+    ctx.beginPath();
+    ctx.moveTo(size * 0.18, -size * 0.10);
+    ctx.quadraticCurveTo(size * 0.08, -size * 0.58 + strokeFlip, -size * 0.22, -size * 0.52 + strokeFlip);
+    ctx.quadraticCurveTo(-size * 0.06, -size * 0.22, size * 0.04, -size * 0.12);
+    ctx.fillStyle = pal.fin;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(size * 0.18, size * 0.10);
+    ctx.quadraticCurveTo(size * 0.08, size * 0.58 - strokeFlip, -size * 0.22, size * 0.52 - strokeFlip);
+    ctx.quadraticCurveTo(-size * 0.06, size * 0.22, size * 0.04, size * 0.12);
+    ctx.fill();
+
+    // Rear flippers
+    ctx.beginPath();
+    ctx.ellipse(-size * 0.46, -size * 0.14, size * 0.14, size * 0.07, -0.4, 0, Math.PI * 2);
+    ctx.ellipse(-size * 0.46, size * 0.14, size * 0.14, size * 0.07, 0.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Head
+    ctx.beginPath();
+    ctx.ellipse(size * 0.48, 0, size * 0.16, size * 0.11, 0, 0, Math.PI * 2);
+    ctx.fillStyle = pal.fin;
+    ctx.fill();
+
+    // Carapace shell + amber scutes
+    ctx.beginPath();
+    ctx.ellipse(-size * 0.04, 0, size * 0.40, size * 0.28, 0, 0, Math.PI * 2);
+    ctx.fillStyle = pal.body;
+    ctx.fill();
+    ctx.strokeStyle = pal.belly;
+    ctx.lineWidth = Math.max(1, size * 0.04);
+    ctx.globalAlpha = alpha * 0.48;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.ellipse(-size * 0.04, 0, size * 0.20, size * 0.13, 0, 0, Math.PI * 2);
+    ctx.fillStyle = pal.belly;
+    ctx.globalAlpha = alpha * 0.30;
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawManta(x, y, size, pal, facingLeft, alpha, phase) {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(x, y + Math.sin(phase * 0.55) * size * 0.05);
     if (facingLeft) ctx.scale(-1, 1);
 
-    // Traveling wing wave from root to tip
     const wingUp = Math.sin(phase * 0.9) * size * 0.18;
     const tipLag = Math.sin(phase * 0.9 - 0.7) * size * 0.22;
 
-    // Long whip tail
     ctx.beginPath();
     ctx.moveTo(-size * 0.48, 0);
     ctx.quadraticCurveTo(-size * 0.88, size * 0.06, -size * 1.32, size * 0.01);
-    ctx.strokeStyle = color;
+    ctx.strokeStyle = pal.body;
     ctx.lineWidth = Math.max(1.4, size * 0.038);
     ctx.lineCap = 'round';
     ctx.stroke();
 
-    // Main sweeping pectoral wings + cephalic lobes (horns)
-    const bg = ctx.createRadialGradient(size * 0.08, 0, 0, 0, 0, size * 0.85);
-    bg.addColorStop(0, lighten(color, 38));
-    bg.addColorStop(0.6, color);
-    bg.addColorStop(1, lighten(color, -14));
-
     ctx.beginPath();
-    // Mouth & cephalic horns
     ctx.moveTo(size * 0.62, -size * 0.08);
     ctx.quadraticCurveTo(size * 0.76, -size * 0.16, size * 0.72, -size * 0.05);
-    // Upper wing
     ctx.bezierCurveTo(size * 0.38, -size * 0.22, size * 0.05, -size * 0.68 + wingUp, -size * 0.18, -size * 0.64 + tipLag);
     ctx.bezierCurveTo(-size * 0.34, -size * 0.36 + wingUp * 0.5, -size * 0.42, -size * 0.10, -size * 0.56, 0);
-    // Lower wing
     ctx.bezierCurveTo(-size * 0.42, size * 0.10, -size * 0.34, size * 0.36 - wingUp * 0.5, -size * 0.18, size * 0.64 - tipLag);
     ctx.bezierCurveTo(size * 0.05, size * 0.68 - wingUp, size * 0.38, size * 0.22, size * 0.72, size * 0.05);
     ctx.quadraticCurveTo(size * 0.76, size * 0.16, size * 0.62, size * 0.08);
     ctx.quadraticCurveTo(size * 0.54, 0, size * 0.62, -size * 0.08);
     ctx.closePath();
-    ctx.fillStyle = bg;
+    ctx.fillStyle = pal.body;
     ctx.fill();
 
-    // Pale dorsal shoulder markings
-    ctx.fillStyle = 'rgba(200, 240, 255, 0.14)';
+    ctx.fillStyle = pal.fin;
+    ctx.globalAlpha = alpha * 0.34;
     ctx.beginPath();
     ctx.ellipse(size * 0.18, -size * 0.14, size * 0.22, size * 0.07, -0.3, 0, Math.PI * 2);
     ctx.ellipse(size * 0.18, size * 0.14, size * 0.22, size * 0.07, 0.3, 0, Math.PI * 2);
@@ -372,7 +412,7 @@ export function initAnimation() {
     ctx.restore();
   }
 
-  function drawShark(x, y, size, color, facingLeft, alpha, phase) {
+  function drawShark(x, y, size, pal, facingLeft, alpha, phase) {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(x, y + Math.sin(phase * 0.45) * size * 0.025);
@@ -380,193 +420,160 @@ export function initAnimation() {
 
     const sw = Math.sin(phase * 1.25) * size * 0.14;
 
-    // Swept pectoral fins (behind body)
     ctx.beginPath();
     ctx.moveTo(size * 0.18, size * 0.11);
     ctx.quadraticCurveTo(size * 0.04, size * 0.44, -size * 0.14, size * 0.42);
     ctx.quadraticCurveTo(-size * 0.02, size * 0.22, size * 0.02, size * 0.14);
-    ctx.closePath();
-    ctx.fillStyle = lighten(color, -10);
+    ctx.fillStyle = pal.body;
     ctx.fill();
 
-    // Tall curved dorsal fin
     ctx.beginPath();
     ctx.moveTo(size * 0.02, -size * 0.16);
     ctx.bezierCurveTo(size * 0.06, -size * 0.54, size * 0.22, -size * 0.54, size * 0.32, -size * 0.17);
-    ctx.closePath();
-    ctx.fillStyle = lighten(color, 8);
+    ctx.fillStyle = pal.fin;
     ctx.fill();
 
-    // Secondary dorsal & anal fins
-    ctx.beginPath();
-    ctx.moveTo(-size * 0.44, -size * 0.08);
-    ctx.lineTo(-size * 0.52, -size * 0.20);
-    ctx.lineTo(-size * 0.34, -size * 0.10);
-    ctx.closePath();
-    ctx.fill();
-
-    // Heterocercal caudal tail (longer upper lobe)
     ctx.beginPath();
     ctx.moveTo(-size * 0.64, 0);
     ctx.quadraticCurveTo(-size * 0.86, -size * 0.20 + sw * 0.6, -size * 1.06, -size * 0.36 + sw);
-    ctx.quadraticCurveTo(-size * 0.88, -size * 0.08 + sw * 0.3, -size * 0.84, sw * 0.2);
-    ctx.quadraticCurveTo(-size * 0.90, size * 0.14 + sw * 0.4, -size * 0.96, size * 0.22 + sw);
+    ctx.quadraticCurveTo(-size * 0.84, sw * 0.2, -size * 0.96, size * 0.22 + sw);
     ctx.quadraticCurveTo(-size * 0.78, size * 0.10 + sw * 0.3, -size * 0.64, 0);
-    ctx.closePath();
-    ctx.fillStyle = lighten(color, 10);
     ctx.fill();
-
-    // Counter-shaded hydrodynamic shark body
-    const bodyGrad = ctx.createLinearGradient(0, -size * 0.24, 0, size * 0.22);
-    bodyGrad.addColorStop(0, lighten(color, -8));
-    bodyGrad.addColorStop(0.55, color);
-    bodyGrad.addColorStop(0.75, 'rgba(185, 220, 232, 0.85)');
-    bodyGrad.addColorStop(1, 'rgba(210, 235, 242, 0.9)');
 
     ctx.beginPath();
     ctx.moveTo(size * 0.78, 0);
     ctx.bezierCurveTo(size * 0.54, -size * 0.22, -size * 0.12, -size * 0.24, -size * 0.68, -size * 0.04);
     ctx.lineTo(-size * 0.68, size * 0.04);
     ctx.bezierCurveTo(-size * 0.12, size * 0.20, size * 0.54, size * 0.17, size * 0.78, 0);
-    ctx.closePath();
-    ctx.fillStyle = bodyGrad;
+    ctx.fillStyle = pal.body;
     ctx.fill();
 
-    // 5 subtle gill slits
-    ctx.strokeStyle = 'rgba(0, 15, 28, 0.35)';
-    ctx.lineWidth = Math.max(0.8, size * 0.018);
-    for (let g = 0; g < 5; g++) {
-      const gx = size * (0.28 + g * 0.035);
-      ctx.beginPath();
-      ctx.moveTo(gx, -size * 0.05);
-      ctx.lineTo(gx - size * 0.01, size * 0.07);
-      ctx.stroke();
-    }
+    ctx.beginPath();
+    ctx.ellipse(size * 0.08, size * 0.08, size * 0.52, size * 0.08, 0, 0, Math.PI * 2);
+    ctx.fillStyle = pal.belly;
+    ctx.globalAlpha = alpha * 0.42;
+    ctx.fill();
 
-    // Eye
+    ctx.globalAlpha = alpha;
     ctx.beginPath();
     ctx.arc(size * 0.54, -size * 0.045, size * 0.032, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(2, 10, 18, 0.92)';
+    ctx.fillStyle = 'rgba(2, 10, 18, 0.95)';
     ctx.fill();
 
     ctx.restore();
   }
 
-  function drawSchool(cx, cy, color, facingLeft, alpha, phase, tilt) {
-    [[0, 0, 1], [48, -16, 0.9], [48, 18, 0.9], [96, 0, 0.85], [96, -30, 0.8], [96, 32, 0.8]]
-      .forEach(([ox, oy, sc], i) => {
-        const waveY = Math.sin(phase + i * 0.4) * 4;
-        drawFish(cx + (facingLeft ? ox : -ox), cy + oy + waveY, 15 * sc, color, facingLeft, alpha * 0.85, phase + i * 0.25, tilt * 0.5);
-      });
+  const SCHOOL_OFFSETS = [
+    [0, 0, 1],
+    [42, -16, 0.92],
+    [42, 18, 0.92],
+    [86, 0, 0.88],
+    [86, -32, 0.82],
+    [86, 34, 0.82],
+    [130, -14, 0.78],
+    [130, 16, 0.78],
+  ];
+
+  function drawSchool(cx, cy, pal, facingLeft, alpha, phase, tilt) {
+    const dir = facingLeft ? 1 : -1;
+    for (let i = 0; i < SCHOOL_OFFSETS.length; i++) {
+      const [ox, oy, sc] = SCHOOL_OFFSETS[i];
+      const waveY = Math.sin(phase + i * 0.45) * 4.5;
+      drawFish(cx + dir * ox, cy + oy + waveY, 15.5 * sc, pal, facingLeft, alpha * 0.88, phase + i * 0.25, tilt * 0.5);
+    }
   }
 
-  function drawOctopus(x, y, size, color, alpha, phase) {
+  function drawOctopus(x, y, size, pal, alpha, phase) {
     ctx.save();
     ctx.globalAlpha = alpha;
     const pulse = Math.sin(phase * 0.55);
     ctx.translate(x, y + pulse * size * 0.06);
 
-    // 8 tapering curved tentacles with suckers
-    for (let i = 0; i < 8; i++) {
-      const spread = (i - 3.5) * 0.24;
-      const sway = Math.sin(phase + i * 0.65) * size * 0.16;
+    const w0 = size * 0.08;
+    for (let i = 0; i < 6; i++) {
+      const spread = (i - 2.5) * 0.26;
+      const sway = Math.sin(phase + i * 0.7) * size * 0.16;
       const curl = Math.cos(phase * 0.8 + i * 0.9) * size * 0.12;
       const sx = spread * size * 0.28;
-      const sy = size * 0.04;
-      const mx = sx + sway;
-      const my = size * 0.52;
       const ex = sx + sway * 1.25 + curl;
-      const ey = size * 0.96 + Math.sin(phase + i) * size * 0.10;
-
-      // Tapered tentacle polygon
-      const w0 = size * 0.085;
+      const ey = size * 0.92 + Math.sin(phase + i) * size * 0.10;
       ctx.beginPath();
-      ctx.moveTo(sx - w0, sy);
-      ctx.quadraticCurveTo(mx - w0 * 0.45, my, ex, ey);
-      ctx.quadraticCurveTo(mx + w0 * 0.45, my, sx + w0, sy);
-      ctx.closePath();
-      ctx.fillStyle = lighten(color, 12 + (i % 2) * 8);
+      ctx.moveTo(sx - w0, size * 0.04);
+      ctx.quadraticCurveTo(sx + sway - w0 * 0.4, size * 0.5, ex, ey);
+      ctx.quadraticCurveTo(sx + sway + w0 * 0.4, size * 0.5, sx + w0, size * 0.04);
+      ctx.fillStyle = pal.fin;
       ctx.fill();
-
-      // Tiny pale suckers along tentacle
-      ctx.fillStyle = 'rgba(220, 235, 255, 0.25)';
-      for (let k = 1; k <= 4; k++) {
-        const t = k / 5;
-        const px = (1 - t) * (1 - t) * sx + 2 * (1 - t) * t * mx + t * t * ex;
-        const py = (1 - t) * (1 - t) * sy + 2 * (1 - t) * t * my + t * t * ey;
-        ctx.beginPath();
-        ctx.arc(px, py, size * 0.018 * (1 - t * 0.5), 0, Math.PI * 2);
-        ctx.fill();
-      }
     }
 
-    // Bulbous organic mantle
-    const mg = ctx.createRadialGradient(-size * 0.1, -size * 0.42, size * 0.05, 0, -size * 0.25, size * 0.62);
-    mg.addColorStop(0, lighten(color, 44));
-    mg.addColorStop(0.6, color);
-    mg.addColorStop(1, lighten(color, -14));
-
     ctx.beginPath();
-    ctx.moveTo(0, -size * 0.68);
-    ctx.bezierCurveTo(size * 0.56, -size * 0.56, size * 0.44, -size * 0.04, size * 0.18, size * 0.06);
+    ctx.moveTo(0, -size * 0.66);
+    ctx.bezierCurveTo(size * 0.56, -size * 0.54, size * 0.44, -size * 0.04, size * 0.18, size * 0.06);
     ctx.quadraticCurveTo(0, size * 0.10, -size * 0.18, size * 0.06);
-    ctx.bezierCurveTo(-size * 0.44, -size * 0.04, -size * 0.56, -size * 0.56, 0, -size * 0.68);
-    ctx.closePath();
-    ctx.fillStyle = mg;
+    ctx.bezierCurveTo(-size * 0.44, -size * 0.04, -size * 0.56, -size * 0.54, 0, -size * 0.66);
+    ctx.fillStyle = pal.body;
     ctx.fill();
 
-    // Expressive eyes with horizontal octopus pupils
     [-size * 0.16, size * 0.16].forEach((ex) => {
       ctx.beginPath();
       ctx.ellipse(ex, -size * 0.10, size * 0.075, size * 0.06, 0, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(220, 240, 250, 0.82)';
+      ctx.fillStyle = pal.belly;
       ctx.fill();
-      ctx.fillStyle = 'rgba(10, 18, 30, 0.92)';
-      ctx.fillRect(ex - size * 0.045, -size * 0.112, size * 0.09, size * 0.024);
+      ctx.fillStyle = 'rgba(10, 18, 30, 0.94)';
+      ctx.fillRect(ex - size * 0.042, -size * 0.112, size * 0.084, size * 0.024);
     });
 
     ctx.restore();
   }
 
+  /* ── Rich 32-Creature Population Bucketed by Depth Layer ── */
+  const CREATURE_TYPES = [
+    'fish', 'fish', 'fish', 'fish', 'fish', 'fish', 'fish',
+    'school', 'school', 'school',
+    'jellyfish', 'jellyfish', 'jellyfish',
+    'turtle', 'turtle',
+    'manta', 'shark', 'octopus',
+  ];
+
   function spawnCreature() {
-    const types = ['fish', 'fish', 'fish', 'fish', 'jellyfish', 'jellyfish', 'manta', 'shark', 'school', 'octopus'];
-    const type = types[Math.floor(Math.random() * types.length)];
+    const type = CREATURE_TYPES[Math.floor(Math.random() * CREATURE_TYPES.length)];
     const fromLeft = Math.random() > 0.5;
     const layer = (type === 'shark' || type === 'manta') ? 2 : Math.floor(Math.random() * 3);
     const lp = LAYER_PROPS[layer];
-    const baseSize = type === 'shark' ? 58 + Math.random() * 28
-      : type === 'manta' ? 48 + Math.random() * 28
-      : type === 'octopus' ? 36 + Math.random() * 22
-      : type === 'jellyfish' ? 28 + Math.random() * 22
-      : type === 'school' ? 20 + Math.random() * 8
-      : 22 + Math.random() * 28;
+    const baseSize = type === 'shark' ? 60 + Math.random() * 26
+      : type === 'manta' ? 50 + Math.random() * 24
+      : type === 'turtle' ? 32 + Math.random() * 14
+      : type === 'octopus' ? 36 + Math.random() * 18
+      : type === 'jellyfish' ? 28 + Math.random() * 20
+      : type === 'school' ? 20 + Math.random() * 7
+      : 20 + Math.random() * 26;
     const size = baseSize * lp.sizeScale;
-    const y = (height || 900) * (0.08 + Math.random() * 0.84);
-    const speedPx = (24 + Math.random() * 26) * lp.speedScale;
-    const dist = (width || 1440) + size * 5;
-    const pal = PALETTES[type] || PALETTES.fish;
+    const y = (height || 900) * (0.06 + Math.random() * 0.88);
+    const speedPx = (28 + Math.random() * 32) * lp.speedScale;
+    const dist = (width || 1440) + size * 6;
+    const palList = PALETTES[type] || PALETTES.fish;
+    const pal = palList[Math.floor(Math.random() * palList.length)];
     return {
       type,
       fromLeft,
       layer,
       y,
       size,
-      color: pal[Math.floor(Math.random() * pal.length)],
-      alpha: (0.48 + Math.random() * 0.28) * lp.alphaScale,
-      startX: fromLeft ? -size * 3 : (width || 1440) + size * 3,
-      endX: fromLeft ? (width || 1440) + size * 3 : -size * 3,
+      pal,
+      alpha: (0.52 + Math.random() * 0.30) * lp.alphaScale,
+      startX: fromLeft ? -size * 3.5 : (width || 1440) + size * 3.5,
+      endX: fromLeft ? (width || 1440) + size * 3.5 : -size * 3.5,
       duration: (dist / speedPx) * 1000,
       startTime: performance.now(),
       phase: Math.random() * Math.PI * 2,
-      phaseSpeed: 0.025 + Math.random() * 0.035,
+      phaseSpeed: 0.045 + Math.random() * 0.035,
       waveAmp: 8 + Math.random() * 18,
-      waveFreq: 0.0002 + Math.random() * 0.0003,
+      waveFreq: 0.00035 + Math.random() * 0.00035,
       baseSpeed: speedPx,
-      px: fromLeft ? -size * 3 : (width || 1440) + size * 3,
+      px: fromLeft ? -size * 3.5 : (width || 1440) + size * 3.5,
       py: y,
-      vx: (fromLeft ? 1 : -1) * (speedPx / 30),
+      vx: (fromLeft ? 1 : -1) * (speedPx / 60),
       vy: 0,
-      targetVx: (fromLeft ? 1 : -1) * (speedPx / 30),
+      targetVx: (fromLeft ? 1 : -1) * (speedPx / 60),
       targetVy: 0,
       tilt: 0,
       fleePhase: 0,
@@ -574,8 +581,9 @@ export function initAnimation() {
     };
   }
 
+  const CREATURE_COUNT = 32;
   const creatures = [];
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < CREATURE_COUNT; i++) {
     const c = spawnCreature();
     const frac = Math.random();
     c.px = c.startX + (c.endX - c.startX) * frac;
@@ -585,22 +593,28 @@ export function initAnimation() {
 
   let parallaxX = 0;
   let parallaxY = 0;
-  const LINE_COUNT = 6;
+  const LINE_COUNT = 5;
+  const layers = [[], [], []];
+
+  let prevNow = performance.now();
 
   function drawFrame(now) {
+    const dt = Math.min(34, Math.max(4, now - prevNow)) / 16.667; // 1.0 @ 60fps
+    prevNow = now;
+
     ctx.clearRect(0, 0, width, height);
 
-    // 1. Subtle bathymetric contour lines
+    // 1. Subtle bathymetric contour lines (single batched path stroke per wave)
     ctx.lineWidth = 1;
+    const step = Math.max(36, Math.floor(width / 28));
     for (let i = 0; i < LINE_COUNT; i++) {
       const ratio = (i + 1) / (LINE_COUNT + 1);
       const baseY = height * (0.14 + ratio * 0.74);
-      const alpha = 0.025 + (1 - Math.abs(ratio - 0.5) * 2) * 0.035;
+      const alpha = 0.025 + (1 - Math.abs(ratio - 0.5) * 2) * 0.032;
       ctx.beginPath();
       ctx.strokeStyle = `rgba(45, 212, 191, ${alpha.toFixed(3)})`;
-      const step = Math.max(28, Math.floor(width / 36));
       for (let x = 0; x <= width + step; x += step) {
-        const y = baseY + Math.sin(x * 0.0022 + now * 0.00025 + i * 0.9) * 16;
+        const y = baseY + Math.sin(x * 0.0022 + now * 0.0003 + i * 0.9) * 15;
         if (x === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
@@ -609,102 +623,116 @@ export function initAnimation() {
 
     if (!creaturesEnabled) return;
 
-    // 2. Rising bubbles
-    bubbles.forEach((b) => {
-      if (!b.active) return;
+    // 2. Rising bubbles (batched path!)
+    ctx.lineWidth = 0.65;
+    for (let i = 0; i < bubbles.length; i++) {
+      const b = bubbles[i];
+      if (!b.active) continue;
       if (!b.ambient) {
         const age = (now - b.born) / b.life;
-        if (age >= 1) { b.active = false; return; }
-        b.alpha = 0.20 * (1 - age);
+        if (age >= 1) { b.active = false; continue; }
+        b.alpha = 0.22 * (1 - age);
       }
-      b.y -= b.speed * 1.4;
-      b.x += b.drift + Math.sin(b.wobble) * 0.3;
-      b.wobble += b.wobbleSpeed;
+      b.y -= b.speed * 0.85 * dt;
+      b.x += (b.drift + Math.sin(b.wobble) * 0.22) * dt;
+      b.wobble += b.wobbleSpeed * dt;
       if (b.ambient && b.y < -10) { b.y = height + 10; b.x = Math.random() * width; }
-      const a = Math.max(0, b.alpha);
       ctx.beginPath();
       ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(120,220,255,${a})`;
-      ctx.lineWidth = 0.6;
+      ctx.strokeStyle = `rgba(130, 226, 255, ${b.alpha.toFixed(2)})`;
       ctx.stroke();
-    });
+    }
 
-    // 3. Interactive marine creatures
-    parallaxX = lerp(parallaxX, (cursor.x / Math.max(width, 1) - 0.5) * 16, 0.06);
-    parallaxY = lerp(parallaxY, (cursor.y / Math.max(height, 1) - 0.5) * 9, 0.06);
-    creatures.sort((a, b) => a.layer - b.layer);
+    // 3. 60fps Delta-Time Marine Creatures (0 sort allocations)
+    parallaxX = lerp(parallaxX, (cursor.x / Math.max(width, 1) - 0.5) * 16, 0.06 * dt);
+    parallaxY = lerp(parallaxY, (cursor.y / Math.max(height, 1) - 0.5) * 9, 0.06 * dt);
 
-    for (let i = creatures.length - 1; i >= 0; i--) {
-      const c = creatures[i];
+    layers[0].length = 0;
+    layers[1].length = 0;
+    layers[2].length = 0;
+
+    for (let i = 0; i < creatures.length; i++) {
+      let c = creatures[i];
       const t = (now - c.startTime) / c.duration;
       if (t >= 1) {
-        creatures[i] = spawnCreature();
-        continue;
+        c = spawnCreature();
+        creatures[i] = c;
       }
 
-      const baseX = c.startX + (c.endX - c.startX) * t;
-      const baseY = c.y + Math.sin(now * c.waveFreq) * c.waveAmp;
+      const baseX = c.startX + (c.endX - c.startX) * ((now - c.startTime) / c.duration);
+      const baseY = c.y + Math.sin(now * c.waveFreq + i) * c.waveAmp;
 
-      const dx = c.px - cursor.x;
-      const dy = c.py - cursor.y;
-      const dist = Math.hypot(dx, dy) || 1;
-      const detectR = c.size * 7;
-
-      if (dist < detectR) {
-        const strength = Math.pow(1 - dist / detectR, 1.8) * 3.0;
-        c.targetVx = lerp(c.targetVx, (c.fromLeft ? 1 : -1) * (c.baseSpeed / 30) + (dx / dist) * c.baseSpeed * 0.07 * strength, 0.16);
-        c.targetVy = lerp(c.targetVy, (dy / dist) * c.baseSpeed * 0.05 * strength, 0.14);
-        c.fleePhase = Math.min(1, c.fleePhase + 0.1);
-      } else {
-        c.targetVx = lerp(c.targetVx, (c.fromLeft ? 1 : -1) * (c.baseSpeed / 30), 0.05);
-        c.targetVy = lerp(c.targetVy, 0, 0.04);
-        c.fleePhase = Math.max(0, c.fleePhase - 0.03);
-      }
-
-      c.vx = lerp(c.vx, c.targetVx, 0.12);
-      c.vy = lerp(c.vy, c.targetVy, 0.1);
-      const pw = Math.min(1, c.fleePhase * 2);
-      c.px = lerp(baseX, c.px + c.vx, pw * 0.32);
-      c.py = lerp(baseY, Math.max(height * 0.05, Math.min(height * 0.95, c.py + c.vy)), pw * 0.32);
-      c.tilt = lerp(c.tilt, c.vy * 0.02, 0.14);
-      c.phase += c.phaseSpeed * (1 + c.fleePhase * 1.4);
-
-      if (c.type === 'fish' || c.type === 'school') {
-        c.bubbleTimer++;
-        const rate = c.fleePhase > 0.3 ? 4 : 16;
-        if (c.bubbleTimer % rate === 0 && Math.random() < 0.55) {
-          spawnFishBubble(c.px + (c.fromLeft ? -c.size * 0.55 : c.size * 0.55), c.py, c.size);
+      if (cursor.active) {
+        const dx = c.px - cursor.x;
+        const dy = c.py - cursor.y;
+        const distSq = dx * dx + dy * dy;
+        const detectR = c.size * 6.5;
+        if (distSq < detectR * detectR) {
+          const dist = Math.sqrt(distSq) || 1;
+          const strength = Math.pow(1 - dist / detectR, 1.6) * 2.8;
+          c.targetVx = lerp(c.targetVx, (c.fromLeft ? 1 : -1) * (c.baseSpeed / 60) + (dx / dist) * c.baseSpeed * 0.05 * strength, 0.14 * dt);
+          c.targetVy = lerp(c.targetVy, (dy / dist) * c.baseSpeed * 0.04 * strength, 0.12 * dt);
+          c.fleePhase = Math.min(1, c.fleePhase + 0.08 * dt);
+        } else {
+          c.targetVx = lerp(c.targetVx, (c.fromLeft ? 1 : -1) * (c.baseSpeed / 60), 0.04 * dt);
+          c.targetVy = lerp(c.targetVy, 0, 0.03 * dt);
+          c.fleePhase = Math.max(0, c.fleePhase - 0.02 * dt);
         }
       }
 
-      let edgeFade = 1;
-      if (t < 0.05) edgeFade = t / 0.05;
-      if (t > 0.95) edgeFade = (1 - t) / 0.05;
-      const pScale = [0.8, 0.4, 0.15][c.layer];
-      const rx = c.px + parallaxX * pScale;
-      const ry = c.py + parallaxY * pScale;
+      c.vx = lerp(c.vx, c.targetVx, 0.10 * dt);
+      c.vy = lerp(c.vy, c.targetVy, 0.09 * dt);
+      const pw = Math.min(1, c.fleePhase * 2);
+      c.px = lerp(baseX, c.px + c.vx * dt, pw * 0.34);
+      c.py = lerp(baseY, Math.max(height * 0.05, Math.min(height * 0.95, c.py + c.vy * dt)), pw * 0.34);
+      c.tilt = lerp(c.tilt, c.vy * 0.028, 0.12 * dt);
+      c.phase += c.phaseSpeed * (1 + c.fleePhase * 1.4) * dt;
 
-      ctx.save();
-      ctx.globalAlpha = edgeFade;
-      switch (c.type) {
-        case 'fish':      drawFish(rx, ry, c.size, c.color, !c.fromLeft, c.alpha, c.phase, c.tilt); break;
-        case 'jellyfish': drawJellyfish(rx, ry, c.size, c.color, c.alpha, c.phase); break;
-        case 'manta':     drawManta(rx, ry, c.size, c.color, !c.fromLeft, c.alpha, c.phase); break;
-        case 'shark':     drawShark(rx, ry, c.size, c.color, !c.fromLeft, c.alpha, c.phase); break;
-        case 'school':    drawSchool(rx, ry, c.color, !c.fromLeft, c.alpha, c.phase, c.tilt); break;
-        case 'octopus':   drawOctopus(rx, ry, c.size, c.color, c.alpha, c.phase); break;
+      if (c.type === 'fish' || c.type === 'school') {
+        c.bubbleTimer += dt;
+        const rate = c.fleePhase > 0.3 ? 8 : 28;
+        if (c.bubbleTimer >= rate) {
+          c.bubbleTimer = 0;
+          if (Math.random() < 0.45) {
+            spawnFishBubble(c.px + (c.fromLeft ? -c.size * 0.55 : c.size * 0.55), c.py, c.size);
+          }
+        }
       }
-      ctx.restore();
+      layers[c.layer].push(c);
+    }
+
+    for (let l = 0; l < 3; l++) {
+      const bucket = layers[l];
+      const pScale = [0.75, 0.38, 0.14][l];
+      for (let i = 0; i < bucket.length; i++) {
+        const c = bucket[i];
+        const t = (now - c.startTime) / c.duration;
+        let edgeFade = 1;
+        if (t < 0.05) edgeFade = t / 0.05;
+        else if (t > 0.95) edgeFade = (1 - t) / 0.05;
+
+        const rx = c.px + parallaxX * pScale;
+        const ry = c.py + parallaxY * pScale;
+        const a = c.alpha * edgeFade;
+
+        switch (c.type) {
+          case 'fish':      drawFish(rx, ry, c.size, c.pal, !c.fromLeft, a, c.phase, c.tilt); break;
+          case 'jellyfish': drawJellyfish(rx, ry, c.size, c.pal, a, c.phase); break;
+          case 'turtle':    drawSeaTurtle(rx, ry, c.size, c.pal, !c.fromLeft, a, c.phase); break;
+          case 'manta':     drawManta(rx, ry, c.size, c.pal, !c.fromLeft, a, c.phase); break;
+          case 'shark':     drawShark(rx, ry, c.size, c.pal, !c.fromLeft, a, c.phase); break;
+          case 'school':    drawSchool(rx, ry, c.pal, !c.fromLeft, a, c.phase, c.tilt); break;
+          case 'octopus':   drawOctopus(rx, ry, c.size, c.pal, a, c.phase); break;
+        }
+      }
     }
   }
 
   drawFrame(performance.now());
   if (prefersReduced) return;
 
-  let lastDraw = 0;
   function tick(now) {
-    if (!document.hidden && now - lastDraw >= 33) {
-      lastDraw = now;
+    if (!document.hidden) {
       drawFrame(now);
     }
     requestAnimationFrame(tick);

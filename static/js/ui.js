@@ -7,12 +7,13 @@ import {
   enhance,
   fetchStatus,
   fetchSamples,
+  fetchVideoSamples,
   fetchGallery,
   saveToGalleryAPI,
   clearGalleryAPI,
   generateAgentBrief,
   dispatchN8nWebhook,
-} from './api.js';
+} from './api.js?v=20261225f';
 
 const $ = id => document.getElementById(id);
 const setText = (id, val) => { const el = $(id); if (el) el.textContent = val ?? '--'; };
@@ -316,13 +317,19 @@ function renderDetectionOverlay() {
     const lx = Math.max(4, Math.min(w - pillW - 4, minX - pillW * 0.35));
     let ly = Math.max(4, minY - pillH - 6);
 
-    // Greedy collision shift downward if overlapping an existing label
+    // Greedy collision shift downward; in crowded schools (>10 targets) suppress
+    // still-colliding redundant non-hovered pills so crisp mask contours stay readable.
+    let overlaps = false;
     for (let tries = 0; tries < 5; tries++) {
-      const overlaps = placedLabels.some(
+      overlaps = placedLabels.some(
         b => !(lx + pillW < b.x || lx > b.x + b.w || ly + pillH < b.y || ly > b.y + b.h)
       );
       if (!overlaps) break;
       ly = Math.min(h - pillH - 4, ly + pillH + 4);
+    }
+    if (overlaps && !isHovered && detections.length > 10) {
+      ctx.restore();
+      return;
     }
     placedLabels.push({ x: lx, y: ly, w: pillW, h: pillH });
 
@@ -415,6 +422,12 @@ function applyEnhance(file, data) {
   setText('procTime', data.processing_time != null ? `${fmt(data.processing_time, 2)}s` : '--');
   setText('activeFileLabel', file.name || 'uploaded_image');
 
+  const evalLbl = ev.delta_uiqm != null ? `+${Number(ev.delta_uiqm).toFixed(1)} Clarity Lift` : 'Color & Haze Cleared';
+  setText('conClarityVal', data.winner_engine === 'unet_guided' ? 'Neural Restored' : 'Color & Haze Cleared');
+  if (ev.delta_uiqm != null && Number(ev.delta_uiqm) > 0) {
+    setText('conClarityVal', `${evalLbl}`);
+  }
+
   window._lastEnhanced = { ...data, _originalFile: file };
   updateSessionStats(data);
 }
@@ -446,8 +459,17 @@ function applyDetect(data) {
     if (img.complete) renderDetectionOverlay();
   }
 
-  const engineShort = data?.detector_engine ? ` · ${data.detector_engine}` : '';
-  setText('detectCountTag', `${detections.length} ${detections.length === 1 ? 'object' : 'objects'}${engineShort}`);
+  const isDev = document.body.classList.contains('mode-developer');
+  const engineShort = (isDev && data?.detector_engine) ? ` · ${data.detector_engine}` : '';
+  setText('detectCountTag', `${detections.length} ${detections.length === 1 ? 'target' : 'targets'}${engineShort}`);
+
+  if (detections.length) {
+    const names = [...new Set(detections.map(d => d.display_class || d.class))];
+    const preview = names.slice(0, 2).join(', ') + (names.length > 2 ? ` +${names.length - 2}` : '');
+    setText('conTargetsVal', `${detections.length} (${preview})`);
+  } else {
+    setText('conTargetsVal', 'Open Water / Clear Frame');
+  }
 
   const score = Math.round(data?.threat_score || 0);
   setText('threatScoreVal', String(score));
@@ -535,14 +557,17 @@ function applyDepth(data) {
 
   const zones = data?.object_distances || [];
   const total = zones.reduce((sum, z) => sum + (z.pixels || 0), 0) || 1;
+  const depthSummary = [];
   zones.forEach(z => {
     const pct = Math.max(4, Math.round(((z.pixels || 0) / total) * 100));
+    depthSummary.push({ zone: z.zone, pct });
     const barId = z.zone === 'Near' ? 'dzNear' : z.zone === 'Mid' ? 'dzMid' : 'dzFar';
     const lblId = z.zone === 'Near' ? 'dzNearPct' : z.zone === 'Mid' ? 'dzMidPct' : 'dzFarPct';
     const bar = $(barId);
     if (bar) bar.style.flex = String(pct);
     setText(lblId, `${z.zone} ${pct}%`);
   });
+  window._lastDepthZones = depthSummary;
 }
 
 function applyWater(data) {
@@ -557,6 +582,8 @@ function applyWater(data) {
   setText('turbidityLevel', data?.turbidity_level || '--');
   setText('environmentType', data?.environment_type || '--');
   setText('turbidityIdxTag', data?.turbidity_index != null ? `DCP ${Number(data.turbidity_index).toFixed(3)}` : '--');
+  const visTxt = data?.visibility_range_meters != null ? `~${data.visibility_range_meters}m` : '--';
+  setText('conWaterVal', `${visTxt} · ${data?.turbidity_level || 'Assessed'}`);
 
   const gauge = $('turbidityGauge');
   if (gauge && data?.turbidity_index != null) {
@@ -591,13 +618,40 @@ async function runAgentBrief(silent = false) {
       threat_score: det.threat_score || 0,
       alert_level: det.alert_level || 'Green',
       water,
+      depth_zones: window._lastDepthZones || [],
     });
     if (!brief?.success) throw new Error(brief?.error || 'Brief failed');
     window._lastBrief = brief;
     hide('agentBriefEmpty');
     show('agentBriefContent', 'block');
+    const briefPanel = $('agentBriefPanel');
+    if (briefPanel) {
+      briefPanel.classList.remove('is-collapsed');
+      const cb = briefPanel.querySelector('.panel-collapse-btn');
+      if (cb) {
+        cb.textContent = 'Hide';
+        cb.setAttribute('aria-expanded', 'true');
+      }
+    }
     setText('agentModeTag', brief.mode === 'gemini_rag_agent' ? 'Gemini + RAG Agent' : 'Local RAG Agent');
     setText('agentSummaryText', brief.summary || '');
+
+    const hlWrap = $('agentHighlights');
+    if (hlWrap) {
+      hlWrap.innerHTML = '';
+      (brief.highlights || []).forEach(h => {
+        const pill = document.createElement('div');
+        pill.className = 'brief-pill';
+        const k = document.createElement('span');
+        k.className = 'brief-pill-k';
+        k.textContent = h.label || '';
+        const v = document.createElement('span');
+        v.className = 'brief-pill-v';
+        v.textContent = h.value || '--';
+        pill.append(k, v);
+        hlWrap.appendChild(pill);
+      });
+    }
 
     const eco = $('agentEcoList');
     if (eco) {
@@ -643,12 +697,82 @@ function maybeAutoBrief() {
 }
 
 /* ═══════════════════════════════════════════════════════════
-   MAIN INTAKE / ANALYSIS FLOW
+   MAIN INTAKE / UNIVERSAL MEDIA ROUTER & ACTIVE RUN CANCEL
    ═══════════════════════════════════════════════════════════ */
+const runMgr = {
+  imageRunToken: 0,
+  imageAbortCtrl: null,
+  imageBusy: false,
+  mode: 'none', // 'none' | 'image' | 'video' | 'live'
+};
+
+function updateMobileDock(mode) {
+  runMgr.mode = mode;
+  const dock = $('mobileActionDock');
+  const primaryBtn = $('btnMobilePrimaryAction');
+  if (!dock || !primaryBtn) return;
+  if (mode === 'none') {
+    dock.classList.remove('visible');
+    return;
+  }
+  dock.classList.add('visible');
+  if (mode === 'image') {
+    primaryBtn.textContent = 'Download PNG';
+    primaryBtn.onclick = () => $('btnDownload')?.click();
+  } else if (mode === 'video') {
+    primaryBtn.textContent = 'Play / Pause';
+    primaryBtn.onclick = () => $('btnVidPlayPause')?.click();
+  } else if (mode === 'live') {
+    primaryBtn.textContent = 'Stop Feed';
+    primaryBtn.onclick = () => $('btnStopLiveCam')?.click();
+  }
+}
+
+function cancelActiveImageRun() {
+  runMgr.imageRunToken++;
+  runMgr.imageBusy = false;
+  if (runMgr.imageAbortCtrl) {
+    try { runMgr.imageAbortCtrl.abort(); } catch (_) {}
+    runMgr.imageAbortCtrl = null;
+  }
+}
+
+function isVideoFile(file) {
+  if (!file) return false;
+  if (file.type && file.type.startsWith('video/')) return true;
+  const name = (file.name || '').toLowerCase();
+  return /\.(mp4|mov|webm|avi|mkv|m4v)$/.test(name);
+}
+
 function handleFile(file) {
   if (!file) return;
+  switchTab('single');
+
+  const hadActive = runMgr.imageBusy || runMgr.mode === 'video' || runMgr.mode === 'live';
+  if (hadActive) {
+    toast(`Switched to ${file.name || 'new media'}`, 'info');
+  }
+
+  if (isVideoFile(file)) {
+    cancelActiveImageRun();
+    hide('resultsSection');
+    window.launchVideoJob?.({ file });
+    return;
+  }
+
+  // Cancel any in-flight image fetches OR active video job immediately
+  cancelActiveImageRun();
+  window.cancelActiveVideoRun?.();
+  window.hideVideoViews?.();
+
+  const myToken = runMgr.imageRunToken;
+  runMgr.imageAbortCtrl = new AbortController();
+  runMgr.imageBusy = true;
+  const { signal } = runMgr.imageAbortCtrl;
+
   hide('intakeWorkspace');
   show('resultsSection', 'flex');
+  updateMobileDock('image');
 
   ['enhance', 'detect', 'depth', 'water'].forEach(p => setPipe(p, 'active'));
   show('comparePending', 'flex');
@@ -657,18 +781,48 @@ function handleFile(file) {
   ['detectStage', 'depthMapImg', 'agentBriefContent'].forEach(id => hide(id));
   show('agentBriefEmpty', 'block');
   setText('agentModeTag', 'Ready');
+  setText('activeFileLabel', file.name || 'uploaded_image');
+  detectState.detections = [];
+  detectState.hoveredIndex = -1;
   window._lastDetect = null;
   window._lastWater = null;
   window._lastBrief = null;
   ['waterPanel', 'threatPanel'].forEach(id => hide(id));
 
+  let remainingStages = 3;
+  const markStageDone = () => {
+    remainingStages--;
+    if (remainingStages <= 0 && myToken === runMgr.imageRunToken) {
+      runMgr.imageBusy = false;
+    }
+  };
+
   analyzeAll(file, {
-    onEnhance: data => applyEnhance(file, data),
-    onDetect: data => applyDetect(data),
-    onDepth: data => applyDepth(data),
-    onWater: data => applyWater(data),
+    signal,
+    onEnhance: data => {
+      if (myToken !== runMgr.imageRunToken || signal.aborted) return;
+      applyEnhance(file, data);
+    },
+    onDetect: data => {
+      if (myToken !== runMgr.imageRunToken || signal.aborted) return;
+      applyDetect(data);
+      markStageDone();
+    },
+    onDepth: data => {
+      if (myToken !== runMgr.imageRunToken || signal.aborted) return;
+      applyDepth(data);
+      markStageDone();
+    },
+    onWater: data => {
+      if (myToken !== runMgr.imageRunToken || signal.aborted) return;
+      applyWater(data);
+      markStageDone();
+    },
     onError: (err, stage) => {
+      if (myToken !== runMgr.imageRunToken || signal.aborted || err?.name === 'AbortError') return;
       if (stage) setPipe(stage, 'error');
+      if (stage === 'enhance') runMgr.imageBusy = false;
+      else markStageDone();
       console.warn(`[pipeline:${stage}]`, err);
       toast(`Stage ${stage || 'analysis'} encountered an error`, 'error');
     },
@@ -678,6 +832,7 @@ function handleFile(file) {
 function initDropZone() {
   const dropZone = $('dropZone');
   const fileInput = $('fileInput');
+  const globalOverlay = $('globalDropOverlay');
   if (!dropZone || !fileInput) return;
 
   dropZone.addEventListener('dragover', e => {
@@ -692,37 +847,145 @@ function initDropZone() {
   });
   fileInput.addEventListener('change', () => {
     if (fileInput.files?.[0]) handleFile(fileInput.files[0]);
+    fileInput.value = '';
+  });
+
+  // Global full-window drag & drop so dropping anywhere mid-run switches instantly
+  if (globalOverlay) {
+    let dragDepth = 0;
+    const hasFiles = e => Array.from(e.dataTransfer?.types || []).includes('Files');
+
+    window.addEventListener('dragenter', e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth++;
+      globalOverlay.classList.add('active');
+    });
+    window.addEventListener('dragover', e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+    });
+    window.addEventListener('dragleave', e => {
+      if (!hasFiles(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) globalOverlay.classList.remove('active');
+    });
+    window.addEventListener('drop', e => {
+      dragDepth = 0;
+      globalOverlay.classList.remove('active');
+      // If dropped inside Batch dropzone, let Batch handle multiple images
+      if (e.target?.closest?.('#batchDropZone')) return;
+      const f = e.dataTransfer?.files?.[0];
+      if (f) {
+        e.preventDefault();
+        handleFile(f);
+      }
+    });
+  }
+
+  // Clipboard paste (Ctrl+V / context menu Paste) on the Home Console
+  document.addEventListener('paste', e => {
+    const singleTab = $('single-tab');
+    if (singleTab && !singleTab.classList.contains('active')) return;
+    const active = document.activeElement;
+    if (active && (
+      active.tagName === 'TEXTAREA' ||
+      active.isContentEditable ||
+      (active.tagName === 'INPUT' && /^(text|search|url|email|password|number)$/i.test(active.type || 'text'))
+    )) {
+      return;
+    }
+
+    const cb = e.clipboardData;
+    if (!cb) return;
+
+    const isSupportedMedia = f => Boolean(
+      f && ((f.type && f.type.startsWith('image/') && !f.type.includes('svg')) || isVideoFile(f))
+    );
+
+    let mediaFile = Array.from(cb.files || []).find(isSupportedMedia) || null;
+    if (!mediaFile && cb.items) {
+      for (const item of Array.from(cb.items)) {
+        if (item.kind === 'file') {
+          const candidate = item.getAsFile();
+          if (isSupportedMedia(candidate)) {
+            mediaFile = candidate;
+            break;
+          }
+        }
+      }
+    }
+    if (!mediaFile) return;
+
+    e.preventDefault();
+    let uploadFile = mediaFile;
+    if (!uploadFile.name || uploadFile.name === 'image.png') {
+      const ext = (uploadFile.type?.split('/')?.[1] || 'png').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'png';
+      const prefix = isVideoFile(uploadFile) ? 'pasted_video' : 'pasted_image';
+      try {
+        uploadFile = new File([uploadFile], `${prefix}_${Date.now()}.${ext}`, {
+          type: uploadFile.type || 'image/png',
+        });
+      } catch (_) {}
+    }
+    toast(`Pasted ${uploadFile.name || 'media'} from clipboard`, 'info');
+    handleFile(uploadFile);
   });
 }
 
 /* ═══════════════════════════════════════════════════════════
-   1-CLICK SAMPLE SCENES
+   1-CLICK UNIFIED SAMPLE SHELF (IMAGE SCENES + ROV VIDEO)
    ═══════════════════════════════════════════════════════════ */
 async function initSamples() {
   const grid = $('samplesGrid');
   if (!grid) return;
 
   try {
-    const res = await fetchSamples();
-    const samples = res?.samples || [];
-    if (!samples.length) {
+    const [imgRes, vidRes] = await Promise.all([
+      fetchSamples(),
+      fetchVideoSamples().catch(() => ({ samples: [] })),
+    ]);
+    const imgSamples = imgRes?.samples || [];
+    const vidSamples = vidRes?.samples || [];
+    if (!imgSamples.length && !vidSamples.length) {
       hide('samplesSection');
       return;
     }
 
     grid.innerHTML = '';
-    samples.forEach(sample => {
+    imgSamples.forEach(sample => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'sample-card';
       btn.innerHTML = `
-        <img class="sample-thumb" src="${sample.url}" alt="${sample.title}" loading="lazy">
+        <div class="sample-thumb-wrap">
+          <img class="sample-thumb" src="${sample.url}" alt="${sample.title}" loading="lazy">
+          <span class="media-type-badge">IMAGE</span>
+        </div>
         <div class="sample-meta">
           <div class="sample-name">${sample.title}</div>
           <div class="sample-tag">${sample.tag}</div>
         </div>`;
-      btn.addEventListener('click', async () => {
-        await launchSample(sample);
+      btn.addEventListener('click', () => launchSample(sample));
+      grid.appendChild(btn);
+    });
+
+    vidSamples.forEach(vSample => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sample-card is-video';
+      btn.innerHTML = `
+        <div class="sample-thumb-wrap">
+          <img class="sample-thumb" src="/static/samples/subsea_divers.jpg" alt="${vSample.title}" loading="lazy">
+          <span class="media-type-badge">VIDEO · 5S</span>
+        </div>
+        <div class="sample-meta">
+          <div class="sample-name">${vSample.title}</div>
+          <div class="sample-tag">${vSample.tag}</div>
+        </div>`;
+      btn.addEventListener('click', () => {
+        switchTab('single');
+        window.launchVideoJob?.({ sampleId: vSample.id });
       });
       grid.appendChild(btn);
     });
@@ -730,10 +993,8 @@ async function initSamples() {
     // Support ?sample=<id> deep links for LinkedIn / portfolio embeds
     const requestedSample = new URLSearchParams(window.location.search).get('sample');
     if (requestedSample) {
-      const match = samples.find(s => s.id === requestedSample);
-      if (match) {
-        await launchSample(match);
-      }
+      const match = imgSamples.find(s => s.id === requestedSample);
+      if (match) await launchSample(match);
     }
   } catch (_) {
     hide('samplesSection');
@@ -967,11 +1228,25 @@ function initActions() {
   });
 
   $('btnAnalyzeAnother')?.addEventListener('click', () => {
+    cancelActiveImageRun();
+    window.cancelActiveVideoRun?.();
+    window.hideVideoViews?.();
     hide('resultsSection');
     show('intakeWorkspace', 'grid');
+    updateMobileDock('none');
     const input = $('fileInput');
     if (input) input.value = '';
     window._lastEnhanced = null;
+  });
+
+  $('btnMobileNewMedia')?.addEventListener('click', () => {
+    cancelActiveImageRun();
+    window.cancelActiveVideoRun?.();
+    window.hideVideoViews?.();
+    hide('resultsSection');
+    show('intakeWorkspace', 'grid');
+    updateMobileDock('none');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
   $('btnClearGallery')?.addEventListener('click', async () => {
@@ -1124,14 +1399,17 @@ async function initStatus() {
   const pill = $('status');
   try {
     const d = await fetchStatus(false);
+    window._lastStatusData = d;
     if (pill) {
       pill.classList.remove('ready', 'error');
+      pill.classList.add('ready');
+      const isDev = document.body.classList.contains('mode-developer');
       if (d.model_loaded) {
-        pill.classList.add('ready');
-        pill.querySelector('.status-text').textContent = `U-Net Ready · ${(d.device || 'cpu').toUpperCase()}`;
+        pill.querySelector('.status-text').textContent = isDev
+          ? `U-Net Ready · ${(d.device || 'cpu').toUpperCase()}`
+          : 'Studio Ready';
       } else {
-        pill.classList.add('ready');
-        pill.querySelector('.status-text').textContent = 'OpenCV Mode';
+        pill.querySelector('.status-text').textContent = isDev ? 'OpenCV Mode' : 'Studio Ready';
       }
     }
     setText('deviceInfo', (d.device || 'cpu').toUpperCase());
@@ -1143,8 +1421,9 @@ async function initStatus() {
       mp.innerHTML = '';
       [
         { key: 'unet', ok: d.model_loaded, label: 'ResNet34 U-Net' },
-        { key: 'yolo', ok: d.modules.yolo, label: 'YOLOv8 Marine' },
+        { key: 'yolo', ok: d.modules.yolo, label: 'YOLOE-11 + FathomNet + BioCLIP' },
         { key: 'midas', ok: d.modules.midas, label: 'MiDaS Depth' },
+        { key: 'video', ok: d.modules.video !== false, label: 'Video BoT-SORT + BiRNN' },
         { key: 'opencv', ok: d.modules.opencv, label: 'OpenCV Optics' },
       ].forEach(mod => {
         const el = document.createElement('div');
@@ -1161,10 +1440,89 @@ async function initStatus() {
   }
 }
 
+function initMobileCollapsibles() {
+  document.querySelectorAll('.panel[data-mobile-collapsible]').forEach(panel => {
+    const btn = panel.querySelector('.panel-collapse-btn');
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      const collapsed = panel.classList.toggle('is-collapsed');
+      btn.textContent = collapsed ? 'Expand' : 'Hide';
+      btn.setAttribute('aria-expanded', String(!collapsed));
+    });
+  });
+}
+
+function applyViewMode(mode) {
+  const m = mode === 'developer' ? 'developer' : 'consumer';
+  document.body.classList.toggle('mode-consumer', m === 'consumer');
+  document.body.classList.toggle('mode-developer', m === 'developer');
+  try { localStorage.setItem('jal_view_mode', m); } catch (_) {}
+  document.querySelectorAll('#viewModeSwitch .seg-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.mode === m);
+  });
+  // If user switches to Consumer while viewing Developer-only System tab, jump cleanly to Console
+  if (m === 'consumer' && document.getElementById('stats-tab')?.classList.contains('active')) {
+    switchTab('single');
+  }
+  // Refresh detection header & status chip text immediately on mode switch
+  if (window._lastStatusData) {
+    const stText = $('status')?.querySelector('.status-text');
+    if (stText) {
+      const d = window._lastStatusData;
+      stText.textContent = m === 'developer'
+        ? (d.model_loaded ? `U-Net Ready · ${(d.device || 'cpu').toUpperCase()}` : 'OpenCV Mode')
+        : 'Studio Ready';
+    }
+  }
+  if (window._lastDetect) {
+    const cnt = (window._lastDetect.detections || []).length;
+    const eng = (m === 'developer' && window._lastDetect.detector_engine) ? ` · ${window._lastDetect.detector_engine}` : '';
+    setText('detectCountTag', `${cnt} ${cnt === 1 ? 'target' : 'targets'}${eng}`);
+  }
+}
+
+function initViewMode(params) {
+  const urlMode = (params.get('mode') || '').toLowerCase();
+  let initial = 'consumer';
+  try {
+    const stored = localStorage.getItem('jal_view_mode');
+    if (stored === 'developer' || stored === 'consumer') initial = stored;
+  } catch (_) {}
+  if (urlMode === 'dev' || urlMode === 'developer') initial = 'developer';
+  else if (urlMode === 'consumer') initial = 'consumer';
+  applyViewMode(initial);
+
+  document.querySelectorAll('#viewModeSwitch .seg-btn').forEach(btn => {
+    btn.addEventListener('click', () => applyViewMode(btn.dataset.mode));
+  });
+}
+
+function initSpotlightTracking() {
+  document.addEventListener('pointermove', (e) => {
+    const card = e.target?.closest?.('.sample-card');
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    card.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+    card.style.setProperty('--my', `${e.clientY - rect.top}px`);
+  }, { passive: true });
+}
+
 export function initUI() {
+  window.cancelActiveImageRun = cancelActiveImageRun;
+  window.updateMobileDock = updateMobileDock;
   initTabs();
+  const params = new URLSearchParams(window.location.search);
+  initViewMode(params);
+  const tabParam = params.get('tab');
+  if (tabParam && tabParam !== 'video' && document.querySelector(`.tab-btn[data-tab="${tabParam}"]`)) {
+    if (tabParam !== 'stats' || document.body.classList.contains('mode-developer')) {
+      switchTab(tabParam);
+    }
+  }
   initComparisonStage();
   initDetectionCanvasInteraction();
+  initMobileCollapsibles();
+  initSpotlightTracking();
   initDropZone();
   initSamples();
   initActions();
