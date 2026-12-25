@@ -1,51 +1,72 @@
 [
   {
-    "id": "species-fish-pelagic",
-    "tags": ["fish", "marine fauna", "barracuda", "reef", "marine life"],
+    "id": "species-reef-fish",
+    "tags": ["reef fish", "fish", "remora", "clownfish", "lionfish", "barracuda", "great barracuda", "moray eel"],
     "title": "Pelagic & Reef Fish Ecology",
     "category": "Marine Biology",
-    "guidance": "Presence of predatory or schooling fish indicates active trophic health. Maintain 2-3m non-intrusive observation distance; avoid sudden strobe flashes around large barracuda or jacks."
+    "guidance": "Healthy reef and schooling bony fishes regulate algae and sustain apex predators. Dense baitballs (trevally/jacks) indicate productive currents; observe calmly from 2-3m without strobe bursts to preserve natural schooling cohesion."
   },
   {
     "id": "species-shark",
-    "tags": ["shark", "marine life"],
-    "title": "Elasmobranch (Shark) Proximity Protocol",
+    "tags": ["shark", "great white shark", "whale shark", "hammerhead shark", "reef shark", "tiger shark", "manta ray", "stingray"],
+    "title": "Elasmobranch (Shark & Ray) Ecology",
     "category": "Marine Safety",
-    "guidance": "Sharks are ecological apex indicators, not automatic security threats. Log species trajectory, keep divers in tight horizontal formation, and avoid murky bait-fish zones."
+    "guidance": "Sharks and manta rays are vital keystone indicators of balanced ocean ecosystems. Most reef sharks and filter-feeding whale sharks are non-aggressive; maintain calm horizontal posture, clear water exit sightlines, and respectful distance."
+  },
+  {
+    "id": "species-cetacean-pinniped",
+    "tags": ["whale", "humpback whale", "dolphin", "bottlenose dolphin", "orca", "sea lion", "harbor seal", "manatee"],
+    "title": "Marine Mammal Stewardship",
+    "category": "Marine Biology",
+    "guidance": "Protected marine mammals (cetaceans, pinnipeds, and sirenians) depend on acoustic awareness and surfacing corridors. Slow vessel/ROV thrusters, avoid separating mother-calf pairs, and maintain >=50m buffer guidelines for whales."
+  },
+  {
+    "id": "species-sea-turtle",
+    "tags": ["sea turtle", "turtle"],
+    "title": "Sea Turtle Conservation Notes",
+    "category": "Ecology",
+    "guidance": "Most sea turtle species are conservation-priority grazers keeping seagrass beds and sponge reefs resilient. Never block ascent paths to the surface and avoid touching carapace biofilms."
   },
   {
     "id": "species-benthic",
-    "tags": ["crab", "starfish", "sea urchin", "echinus", "sea cucumber", "holothurian", "scallop", "coral"],
-    "title": "Benthic Reef & Seabed Bio-Indicators",
+    "tags": ["crab", "lobster", "octopus", "squid", "starfish", "sea urchin", "echinus", "sea cucumber", "holothurian", "coral", "jellyfish"],
+    "title": "Reef & Benthic Invertebrate Health",
     "category": "Ecology",
-    "guidance": "Sea urchins (echinus) and sea cucumbers (holothurian) indicate benthic substrate health. Maintain neutral buoyancy >=1m above coral/urchin beds to prevent spine injury or reef siltation."
+    "guidance": "Corals, cephalopods, and echinoderms anchor reef biodiversity and nutrient cycling. Maintain neutral buoyancy >=1m off delicate coral heads and avoid stirring benthic sediment."
   },
   {
     "id": "ops-diver",
-    "tags": ["diver", "person", "scuba"],
-    "title": "Subsea Diver Safety & Perimeter SOP",
+    "tags": ["diver", "scuba diver", "swimmer"],
+    "title": "Subsea Diver Safety & Buddy Protocol",
     "category": "Operations",
-    "guidance": "Verify buddy-pair status and surface marker buoy (SMB). When horizontal visibility drops below 5m or turbidity is High/Severe, enforce tether/line communication and abort solo sweeps."
+    "guidance": "Active scuba personnel detected in frame. Confirm buddy-pair visual contact, surface marker buoy (SMB) deployment, and tether/light discipline whenever horizontal visibility drops below 6m."
   },
   {
     "id": "debris-ghost-gear",
-    "tags": ["fishing net", "rope", "wreckage", "subsea pipe", "plastic bag", "bottle", "can", "cup", "marine debris"],
-    "title": "Ghost Gear & Subsea Debris Mitigation",
+    "tags": ["fishing net", "shipwreck", "subsea pipe", "marine debris", "rope", "trash"],
+    "title": "Ghost Gear & Marine Debris Mitigation",
     "category": "Environmental",
-    "guidance": "Abandoned fishing nets and ropes pose severe entanglement hazards to divers and marine fauna. Geo-tag debris coordinates for ROV/recovery crew extraction; avoid cutting taut lines without buoyancy control."
+    "guidance": "Derelict nets, lines, and submerged wreckage pose entanglement hazards to fauna and divers. Log GPS coordinates and current drift vectors for targeted clean-up rather than cutting tensioned lines unassisted."
   },
   {
     "id": "sec-uxo-mine",
-    "tags": ["naval mine", "torpedo", "submarine", "weapon", "hull damage", "security threat"],
-    "title": "High-Threat UXO & Submersible Escalation SOP",
+    "tags": ["naval mine", "submarine", "torpedo", "security threat"],
+    "title": "Subsea Hazard & Security Escalation",
     "category": "Security",
-    "guidance": "Immediate standoff perimeter (>=150m) for suspected naval mines, torpedoes, or unauthorized submersibles. Halt diver operations, notify Port Security / EOD command, and trigger automated n8n Red Alert dispatch."
+    "guidance": "Suspected subsea ordnance or unscheduled submersible detected. Establish an immediate >=150m exclusion perimeter, suspend diving operations, and escalate imagery to maritime security authorities."
+  },
+  {
+    "id": "optics-clear",
+    "tags": ["clear coastal", "open ocean", "high visibility"],
+    "title": "High-Clarity Optical Profile",
+    "category": "Water Optics",
+    "guidance": "Low particulate backscatter preserves crisp edges and far-field contrast. Optical color balance mainly compensates for red-wavelength absorption over depth without aggressive dehazing."
   },
   {
     "id": "optics-turbidity",
-    "tags": ["turbidity", "visibility", "deep sea", "shallow coastal", "highly turbid", "cavern"],
-    "title": "Underwater Optical & Sensor Advisory",
+    "tags": ["low visibility", "turbidity", "murky", "cavern", "highly turbid"],
+    "title": "Turbid & Cavern Backscatter Advisory",
     "category": "Water Optics",
-    "guidance": "Red-channel attenuation >70% indicates significant depth or particulate absorption. Rely on U-Net + Ancuti restored frames for human review and cross-check MiDaS depth zones before ROV navigation."
+    "guidance": "Elevated dissolved organics or suspended silt scatter light and rapidly absorb red wavelengths. Cross-check MiDaS depth transitions before navigating close to reef overhangs or shadowed cavern walls."
   }
 ]

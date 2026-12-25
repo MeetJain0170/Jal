@@ -69,30 +69,48 @@ THREAT_WEIGHTS: Dict[str, float] = {
     "marine debris":      2.5,
     "sharp debris":       5.0,
     "equipment":          2.0,
-    # ─── Marine life — NOT a security threat ─────────────────────────────────
-    "fish":               0.3,
-    "shark":              1.5,   # mild flag — operator curiosity, not danger
-    "whale":              0.2,
-    "dolphin":            0.1,
-    "jellyfish":          0.1,
-    "octopus":            0.1,
-    "crab":               0.0,
-    "starfish":           0.0,
-    "eel":                0.2,
-    "echinus":            0.0,
-    "sea urchin":         0.0,
-    "holothurian":        0.0,
-    "sea cucumber":       0.0,
-    "scallop":            0.0,
-    "coral":              0.0,
-    "turtle":             0.0,
-    "sea turtle":         0.0,
-    "ray":                0.1,
-    "marine life":        0.2,
-    "marine animal":      0.2,
-    "animal_other":       0.2,
-    "rock":               0.0,
-    "plant":              0.0,
+    # ─── Marine life & Predators ─────────────────────────────────────────────
+    "fish":                0.3,
+    "reef fish":           0.3,
+    "barracuda":           6.0,
+    "great barracuda":     6.0,
+    "great_barracuda":     6.0,
+    "shark":              18.0,
+    "reef shark":         18.0,
+    "reef_shark":         18.0,
+    "great white shark":  24.0,
+    "great_white_shark":  24.0,
+    "tiger shark":        24.0,
+    "tiger_shark":        24.0,
+    "bull shark":         24.0,
+    "bull_shark":         24.0,
+    "hammerhead shark":   22.0,
+    "hammerhead_shark":   22.0,
+    "whale_shark":         2.0,
+    "whale shark":         2.0,
+    "whale":               0.4,
+    "dolphin":             0.2,
+    "jellyfish":           0.4,
+    "octopus":             0.1,
+    "crab":                0.0,
+    "starfish":            0.0,
+    "eel":                 0.5,
+    "moray eel":           1.0,
+    "echinus":             0.0,
+    "sea urchin":          0.0,
+    "holothurian":         0.0,
+    "sea cucumber":        0.0,
+    "scallop":             0.0,
+    "coral":               0.0,
+    "turtle":              0.0,
+    "sea turtle":          0.0,
+    "ray":                 0.3,
+    "manta ray":           0.3,
+    "marine life":         0.2,
+    "marine animal":       0.2,
+    "animal_other":        0.2,
+    "rock":                0.0,
+    "plant":               0.0,
 }
 
 # Divers reclassified as Security Threat ONLY when a weapon is co-detected
@@ -175,11 +193,24 @@ def compute_threat_score(
             "recommendations": ["Continue routine monitoring."],
         }
 
-    # Check for weapon presence (armed diver escalation)
+    # Check for weapon or predatory shark co-occurrence
     has_weapon = any(
         str(d.get("class", "")).lower() in {"weapon", "knife", "torpedo", "explosive"}
         for d in detections
     )
+    has_diver = any(
+        str(d.get("category", "")).lower() == "diver"
+        or str(d.get("class", "")).lower() in DIVER_CLASSES
+        for d in detections
+    )
+    predatory_sharks = [
+        d for d in detections
+        if (
+            "shark" in f"{d.get('display_class', '')} {d.get('class', '')}".lower()
+            and "whale shark" not in f"{d.get('display_class', '')} {d.get('class', '')}".lower()
+            and str(d.get("class", "")).lower() != "whale_shark"
+        )
+    ]
 
     security_objects = [d for d in detections
                         if d.get("category") in {"Security Threat"}]
@@ -187,50 +218,71 @@ def compute_threat_score(
 
     base = 0.0
     for d in detections:
-        label = str(d.get("class", "")).lower()
-        conf  = float(d.get("confidence", 0.5))
-        w     = THREAT_WEIGHTS.get(label, 1.5)
+        cls_l = str(d.get("class", "")).lower().strip()
+        disp_l = str(d.get("display_class", "")).lower().strip()
+        conf = float(d.get("confidence", 0.5))
+        if disp_l in THREAT_WEIGHTS:
+            w = THREAT_WEIGHTS[disp_l]
+        elif cls_l in THREAT_WEIGHTS:
+            w = THREAT_WEIGHTS[cls_l]
+        elif "shark" in disp_l or "shark" in cls_l:
+            w = 18.0
+        else:
+            w = 1.5
 
         # Armed-diver escalation
-        if label in {"person", "diver", "scuba diver", "human"} and has_weapon:
+        if cls_l in {"person", "diver", "scuba diver", "human"} and has_weapon:
             w *= 2.0
 
-        base += w * conf
+        base += w * max(0.45, conf)
 
-    # Proximity bonus — only for confirmed high-threat hardware (not divers alone)
+    # Diver + Predatory Shark co-occurrence hazard escalation
+    if has_diver and predatory_sharks:
+        base += 18.0
+
+    # Proximity bonus for confirmed hardware threats OR predatory sharks
     hw_threats = [d for d in detections
                   if str(d.get("class", "")).lower() in SECURITY_CLASSES]
-    prox_scores = [
+    hw_prox = [
         _proximity_factor(d.get("bbox", []), img_w, img_h) * 12.0
         for d in hw_threats
     ]
-    prox_score = max(prox_scores) if prox_scores else 0.0
+    shark_prox = [
+        (0.55 + 0.45 * _proximity_factor(d.get("bbox", []), img_w, img_h)) * 12.0
+        for d in predatory_sharks
+    ]
+    prox_score = max(hw_prox + shark_prox) if (hw_prox or shark_prox) else 0.0
 
     vis_penalty = _visibility_penalty(turbidity_index)
     raw_score   = base + prox_score + vis_penalty
     threat_score = round(min(100.0, max(0.0, raw_score)), 1)
 
     # ── Alert level ───────────────────────────────────────────────────────────
-    # Green  <20  : routine marine activity, lone diver, pure marine life
-    # Yellow 20-55: unverified vessel, lone diver, minor debris
-    # Red    >55  : weapons, mines, armed divers, unauthorized subs
+    # Green  <20  : routine marine activity, reef fish, clear survey
+    # Yellow 20-55: predatory shark in frame, unverified vessel, entanglement debris
+    # Red    >55  : weapons, mines, armed divers, diver+apex-predator proximity
     if threat_score < 20:
         alert_level = "Green"
         recommendations = ["Continue routine monitoring."]
     elif threat_score < 55:
         alert_level = "Yellow"
-        recommendations = [
-            "Increase sensor sweep frequency.",
-            "Alert duty officer.",
-            "Prepare rapid-response team on standby.",
-        ]
+        if predatory_sharks:
+            recommendations = [
+                "Predatory shark detected in operating zone. Maintain visual tracking and compact dive trim.",
+                "Pause active chum/flash interference and keep a clear ascent corridor.",
+            ]
+        else:
+            recommendations = [
+                "Increase sensor sweep frequency.",
+                "Alert duty officer.",
+                "Prepare rapid-response team on standby.",
+            ]
     else:
         alert_level = "Red"
         recommendations = [
-            "Confirmed high-priority threat — activate security protocol.",
-            "Dispatch response team immediately.",
-            "Notify command centre and log all detections.",
-            "Do not approach without protective detail.",
+            "High-priority operational hazard detected. Activate safety protocol immediately.",
+            "Recall or shelter nearby dive teams and hold clear standoff range.",
+            "Log full detection telemetry for command review.",
         ]
 
     return {
