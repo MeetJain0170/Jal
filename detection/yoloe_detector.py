@@ -33,6 +33,8 @@ UNDERWATER_PROMPTS: List[str] = [
     # Humans / Maritime Ops
     "scuba diver",
     "diver",
+    "person",
+    "swimmer",
     "underwater survey grid",
     "boat",
     "submarine",
@@ -50,6 +52,8 @@ UNDERWATER_PROMPTS: List[str] = [
     "manatee",
     # Sharks, Rays & Reptiles
     "great white shark",
+    "tiger shark",
+    "reef shark",
     "whale shark",
     "shark",
     "sea turtle",
@@ -75,6 +79,7 @@ UNDERWATER_PROMPTS: List[str] = [
     "sunlight rays",
     "water bubbles",
     "sand seafloor",
+    "dark cast shadow",
 ]
 
 DISTRACTOR_SLUG = "__distractor__"
@@ -89,6 +94,7 @@ PROMPT_TAXONOMY: Dict[str, Tuple[str, str, str]] = {
     "sunlight rays":                    ("Sunlight Rays", DISTRACTOR_SLUG, "Distractor"),
     "water bubbles":                    ("Water Bubbles", DISTRACTOR_SLUG, "Distractor"),
     "sand seafloor":                    ("Seafloor", DISTRACTOR_SLUG, "Distractor"),
+    "dark cast shadow":                 ("Shadow", DISTRACTOR_SLUG, "Distractor"),
     # Divers
     "scuba diver":                      ("Scuba Diver", "diver", "Diver"),
     "diver":                            ("Scuba Diver", "diver", "Diver"),
@@ -107,6 +113,8 @@ PROMPT_TAXONOMY: Dict[str, Tuple[str, str, str]] = {
     "great white shark":                ("Great White Shark", "shark", "Marine Life"),
     "whale shark":                      ("Whale Shark", "whale_shark", "Marine Life"),
     "hammerhead shark":                 ("Hammerhead Shark", "shark", "Marine Life"),
+    "tiger shark":                      ("Tiger Shark", "shark", "Marine Life"),
+    "reef shark":                       ("Reef Shark", "shark", "Marine Life"),
     "shark":                            ("Shark", "shark", "Marine Life"),
     "manta ray":                        ("Manta Ray", "ray", "Marine Life"),
     "stingray":                         ("Stingray", "ray", "Marine Life"),
@@ -174,8 +182,9 @@ _PF_BACKGROUND_TOKENS = {
     "watermark", "overlay", "stamp", "signature", "logo", "text", "label",
     "caption", "banner", "billboard", "plaque", "sign", "blog", "poster",
     "screenshot", "frame", "border", "morning", "evening", "sunset", "sunrise",
-    "ravine", "canyon", "peak", "mountain", "hill", "waistband", "pegleg",
-    "snowflake", "gasmask",
+    "summer evening", "drought", "landscape", "terrain", "desert", "field", "meadow",
+    "wilderness", "ravine", "canyon", "peak", "mountain", "hill", "waistband",
+    "pegleg", "snowflake", "gasmask", "cast", "shade",
 }
 
 
@@ -202,6 +211,31 @@ def _is_pf_background_label(raw_name: str) -> bool:
     if any(t in tokens for t in ("kelp", "seaweed", "algae", "bubble", "bubbles", "sunlight", "sunbeam", "shadow", "reflection", "sand", "seafloor", "seabed")):
         return True
     return False
+
+
+def _mask_geometry_quality(poly_px: Optional[np.ndarray], bbox: List[float]) -> float:
+    """
+    RetinaRPN-inspired mask localization quality Q_mask in [0.40, 1.0].
+    Measures polygon solidity (area / convex hull area) and bbox fill coherence
+    so crisp animal silhouettes score high while jagged backscatter slivers score low.
+    """
+    if poly_px is None or len(poly_px) < 4:
+        return 0.68
+    pts = np.asarray(poly_px, dtype=np.float32).reshape(-1, 1, 2)
+    area = float(cv2.contourArea(pts))
+    if area <= 1.0:
+        return 0.45
+    hull = cv2.convexHull(pts)
+    hull_area = max(1.0, float(cv2.contourArea(hull)))
+    solidity = min(1.0, area / hull_area)
+
+    bw = max(1.0, float(bbox[2] - bbox[0]))
+    bh = max(1.0, float(bbox[3] - bbox[1]))
+    extent = min(1.0, area / (bw * bh))
+    # Healthy marine masks (fins/tails) naturally have extent ~0.28..0.85, solidity ~0.55..0.98
+    extent_score = min(1.0, extent / 0.35) if extent < 0.35 else 1.0
+    q = 0.65 * solidity + 0.35 * extent_score
+    return float(max(0.40, min(1.0, q)))
 
 
 def _mask_poly_to_smooth_norm(
@@ -270,7 +304,7 @@ class YOLOEMaritimeSegmenter:
             else:
                 raise
 
-    def detect_and_segment(self, img_rgb: np.ndarray) -> List[Dict[str, Any]]:
+    def detect_and_segment(self, img_rgb: np.ndarray, *, imgsz: Optional[int] = None) -> List[Dict[str, Any]]:
         if self.model is None or img_rgb is None or img_rgb.size == 0:
             return []
 
@@ -281,8 +315,8 @@ class YOLOEMaritimeSegmenter:
         results = self.model.predict(
             img_bgr,
             conf=self.conf,
-            iou=0.45,
-            imgsz=self.imgsz,
+            iou=0.55,
+            imgsz=int(imgsz or self.imgsz),
             retina_masks=True,
             verbose=False,
         )
@@ -325,11 +359,15 @@ class YOLOEMaritimeSegmenter:
             bbox = [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)]
             poly = None
             mask_source = "yoloe_pixel_mask"
-            if masks_xy is not None and i < len(masks_xy) and len(masks_xy[i]) >= 4:
-                poly = _mask_poly_to_smooth_norm(masks_xy[i], bbox, img_w, img_h)
+            raw_poly_px = masks_xy[i] if (masks_xy is not None and i < len(masks_xy) and len(masks_xy[i]) >= 4) else None
+            if raw_poly_px is not None:
+                poly = _mask_poly_to_smooth_norm(raw_poly_px, bbox, img_w, img_h)
             else:
                 poly = _smooth_ellipse_polygon(x1, y1, x2, y2, img_w, img_h)
                 mask_source = "yoloe_bbox_spline"
+
+            mask_q = _mask_geometry_quality(raw_poly_px, bbox)
+            stage1_prior = float(np.sqrt(max(1e-4, conf * mask_q)))
 
             detections.append({
                 "class": slug,
@@ -338,6 +376,8 @@ class YOLOEMaritimeSegmenter:
                 "category": category,
                 "confidence": round(conf, 4),
                 "det_confidence": round(conf, 4),
+                "mask_quality": round(mask_q, 4),
+                "stage1_prior": round(stage1_prior, 4),
                 "bbox": bbox,
                 "polygon": poly,
                 "center": [
@@ -369,7 +409,7 @@ class YOLOEPromptFreeProposer:
         self.model = YOLOE(self.weights)
         logger.info("Loaded YOLOE prompt-free proposer: %s", self.weights)
 
-    def propose(self, img_rgb: np.ndarray) -> List[Dict[str, Any]]:
+    def propose(self, img_rgb: np.ndarray, *, imgsz: Optional[int] = None) -> List[Dict[str, Any]]:
         if self.model is None or img_rgb is None or img_rgb.size == 0:
             return []
 
@@ -380,8 +420,8 @@ class YOLOEPromptFreeProposer:
         results = self.model.predict(
             img_bgr,
             conf=self.conf,
-            iou=0.50,
-            imgsz=self.imgsz,
+            iou=0.58,
+            imgsz=int(imgsz or self.imgsz),
             retina_masks=True,
             verbose=False,
         )
@@ -426,11 +466,15 @@ class YOLOEPromptFreeProposer:
             bbox = [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)]
             poly = None
             mask_source = "yoloe_pf_pixel_mask"
-            if masks_xy is not None and i < len(masks_xy) and len(masks_xy[i]) >= 4:
-                poly = _mask_poly_to_smooth_norm(masks_xy[i], bbox, img_w, img_h)
+            raw_poly_px = masks_xy[i] if (masks_xy is not None and i < len(masks_xy) and len(masks_xy[i]) >= 4) else None
+            if raw_poly_px is not None:
+                poly = _mask_poly_to_smooth_norm(raw_poly_px, bbox, img_w, img_h)
             else:
                 poly = _smooth_ellipse_polygon(x1, y1, x2, y2, img_w, img_h)
                 mask_source = "yoloe_pf_bbox_spline"
+
+            mask_q = _mask_geometry_quality(raw_poly_px, bbox)
+            stage1_prior = float(np.sqrt(max(1e-4, conf * mask_q)))
 
             proposals.append({
                 "class": slug,
@@ -439,6 +483,8 @@ class YOLOEPromptFreeProposer:
                 "category": category,
                 "confidence": round(conf, 4),
                 "det_confidence": round(conf, 4),
+                "mask_quality": round(mask_q, 4),
+                "stage1_prior": round(stage1_prior, 4),
                 "bbox": bbox,
                 "polygon": poly,
                 "center": [
@@ -450,6 +496,128 @@ class YOLOEPromptFreeProposer:
             })
 
         return proposals
+
+
+class FathomNetMegalodonProposer:
+    """
+    Optional MBARI FathomNet/megalodon-2024-yolov11 universal marine foreground
+    proposer (300k+ underwater ROV localizations). Activated only when
+    ENABLE_FATHOMNET_PROPOSER=true.
+    """
+
+    def __init__(self, weights_path: Optional[str] = None, conf: float = 0.20, imgsz: int = 640):
+        from huggingface_hub import hf_hub_download
+        from ultralytics import YOLO
+
+        if not weights_path or not os.path.exists(weights_path):
+            repo_id = getattr(config, "FATHOMNET_REPO_ID", "FathomNet/megalodon-2024-yolov11")
+            filename = getattr(config, "FATHOMNET_WEIGHTS_FILE", "mbari-megalodon-yolo11x.pt")
+            try:
+                weights_path = hf_hub_download(repo_id=repo_id, filename=filename, local_files_only=True)
+            except Exception:
+                weights_path = hf_hub_download(repo_id=repo_id, filename=filename)
+        self.weights = weights_path
+        self.conf = conf
+        self.imgsz = imgsz
+        self.model = YOLO(weights_path)
+        logger.info("Loaded FathomNet Megalodon proposer: %s", weights_path)
+
+    def propose(self, img_rgb: np.ndarray, *, imgsz: Optional[int] = None) -> List[Dict[str, Any]]:
+        if self.model is None or img_rgb is None or img_rgb.size == 0:
+            return []
+        from detection.contour_extractor import _extract_roi_polygon
+
+        img_h, img_w = img_rgb.shape[:2]
+        img_area = max(1.0, float(img_h * img_w))
+        img_bgr = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR)
+        results = self.model.predict(img_bgr, conf=self.conf, iou=0.55, imgsz=int(imgsz or self.imgsz), verbose=False)
+        if not results or results[0].boxes is None:
+            return []
+        boxes = results[0].boxes
+        out: List[Dict[str, Any]] = []
+        for i in range(len(boxes)):
+            conf = float(boxes.conf[i].item())
+            x1, y1, x2, y2 = [float(v) for v in boxes.xyxy[i].tolist()]
+            area_ratio = max(0.0, (x2 - x1) * (y2 - y1)) / img_area
+            # Drop giant >72% baitball swarm wrappers so individual schooling fish stay intact
+            if area_ratio < 0.001 or area_ratio > 0.72:
+                continue
+            bbox = [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)]
+            poly = _extract_roi_polygon(img_rgb, bbox, img_w, img_h)
+            out.append({
+                "class": "marine_fauna",
+                "display_class": "Marine Fauna",
+                "raw_class": "fathomnet_object",
+                "category": "Marine Life",
+                "confidence": round(conf, 4),
+                "det_confidence": round(conf, 4),
+                "mask_quality": 0.76,
+                "stage1_prior": round(float(np.sqrt(max(1e-4, conf * 0.76))), 4),
+                "bbox": bbox,
+                "polygon": poly,
+                "center": [
+                    round(max(0.0, min(1.0, ((x1 + x2) * 0.5) / img_w)), 4),
+                    round(max(0.0, min(1.0, ((y1 + y2) * 0.5) / img_h)), 4),
+                ],
+                "source": "fathomnet_megalodon",
+                "mask_source": "fathomnet_grabcut_spline",
+            })
+        return out
+
+
+_FATHOMNET_SINGLETON: Optional[FathomNetMegalodonProposer] = None
+_FATHOMNET_FAILED = False
+
+
+def get_fathomnet_proposer() -> Optional[FathomNetMegalodonProposer]:
+    global _FATHOMNET_SINGLETON, _FATHOMNET_FAILED
+    if _FATHOMNET_SINGLETON is not None:
+        return _FATHOMNET_SINGLETON
+    mode = getattr(config, "ENABLE_FATHOMNET_PROPOSER", "auto")
+    if _FATHOMNET_FAILED or mode in (False, "false", "0", "no"):
+        return None
+    if mode == "auto" and getattr(config, "RUNTIME_PROFILE", "balanced") == "lite":
+        return None
+    try:
+        weights_path = getattr(config, "FATHOMNET_WEIGHTS_PATH", "")
+        if mode == "auto" and not (weights_path and os.path.exists(weights_path)):
+            from huggingface_hub import hf_hub_download
+            repo_id = getattr(config, "FATHOMNET_REPO_ID", "FathomNet/megalodon-2024-yolov11")
+            filename = getattr(config, "FATHOMNET_WEIGHTS_FILE", "mbari-megalodon-yolo11x.pt")
+            weights_path = hf_hub_download(repo_id=repo_id, filename=filename, local_files_only=True)
+        _FATHOMNET_SINGLETON = FathomNetMegalodonProposer(
+            weights_path=weights_path,
+            imgsz=int(getattr(config, "YOLOE_IMG_SIZE", 640)),
+        )
+        return _FATHOMNET_SINGLETON
+    except Exception as exc:
+        logger.info("FathomNet Megalodon proposer skipped (%s).", exc)
+        _FATHOMNET_FAILED = True
+        return None
+
+
+_CUSTOM_YOLO_SINGLETON = None
+_CUSTOM_YOLO_CHECKED = False
+
+
+def get_custom_underwater_yolo():
+    """Load user fine-tuned underwater YOLO11-Seg checkpoint if exported by scripts/finetune_underwater_yolo.py."""
+    global _CUSTOM_YOLO_SINGLETON, _CUSTOM_YOLO_CHECKED
+    if _CUSTOM_YOLO_CHECKED:
+        return _CUSTOM_YOLO_SINGLETON
+    _CUSTOM_YOLO_CHECKED = True
+
+    weights_path = getattr(config, "CUSTOM_UNDERWATER_YOLO", "")
+    if not weights_path or not os.path.exists(weights_path):
+        return None
+    try:
+        from ultralytics import YOLO
+        _CUSTOM_YOLO_SINGLETON = YOLO(weights_path)
+        logger.info("Loaded fine-tuned underwater YOLO checkpoint: %s", weights_path)
+    except Exception as exc:
+        logger.warning("Custom underwater YOLO skipped (%s).", exc)
+        _CUSTOM_YOLO_SINGLETON = None
+    return _CUSTOM_YOLO_SINGLETON
 
 
 _YOLOE_SINGLETON: Optional[YOLOEMaritimeSegmenter] = None

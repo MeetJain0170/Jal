@@ -96,6 +96,13 @@ SIGLIP_SPECS: Tuple[GateClassSpec, ...] = (
             "partial wetsuit limb arm or diving equipment strap underwater",
         ),
     ),
+    GateClassSpec(
+        "dist_shadow", "distractor", "Sand Shadow", "__distractor__", "Distractor",
+        (
+            "flat dark cast shadow oval on white sand seafloor underwater with no fish body or fins",
+            "featureless dark shadow silhouette projected on ocean floor sand beneath an animal",
+        ),
+    ),
     # 2) Maritime Ops & Security Targets
     GateClassSpec(
         "ops_diver", "maritime_ops", "Scuba Diver", "diver", "Diver",
@@ -120,7 +127,7 @@ SIGLIP_SPECS: Tuple[GateClassSpec, ...] = (
             "a military submarine hull cruising underwater",
             "underwater naval submarine vessel with conning tower",
         ),
-        min_prob=0.14,
+        min_prob=0.24,
     ),
     GateClassSpec(
         "ops_naval_mine", "maritime_ops", "Naval Mine", "naval_mine", "Security Threat",
@@ -128,7 +135,7 @@ SIGLIP_SPECS: Tuple[GateClassSpec, ...] = (
             "a spiked spherical metal naval sea mine underwater",
             "underwater explosive maritime contact mine moored on a chain",
         ),
-        min_prob=0.16,
+        min_prob=0.26,
     ),
     GateClassSpec(
         "ops_fishing_net", "maritime_ops", "Fishing Net", "trash_net", "Marine Debris",
@@ -136,7 +143,7 @@ SIGLIP_SPECS: Tuple[GateClassSpec, ...] = (
             "tangled abandoned ghost fishing net mesh debris underwater",
             "discarded nylon fishing net tangled on reef underwater",
         ),
-        min_prob=0.12,
+        min_prob=0.24,
     ),
     GateClassSpec(
         "ops_shipwreck", "maritime_ops", "Shipwreck", "trash_wreckage", "Marine Debris",
@@ -144,7 +151,7 @@ SIGLIP_SPECS: Tuple[GateClassSpec, ...] = (
             "a sunken rusty metal shipwreck hull resting on the ocean floor",
             "submerged ship wreckage underwater",
         ),
-        min_prob=0.10,
+        min_prob=0.26,
     ),
     GateClassSpec(
         "ops_pipe", "maritime_ops", "Subsea Pipe", "trash_pipe", "Marine Debris",
@@ -152,7 +159,7 @@ SIGLIP_SPECS: Tuple[GateClassSpec, ...] = (
             "an industrial underwater metal subsea pipeline on the seabed",
             "submerged cable or steel pipe lying on ocean floor",
         ),
-        min_prob=0.12,
+        min_prob=0.26,
     ),
     GateClassSpec(
         "ops_vessel", "maritime_ops", "Surface Vessel", "boat", "Surface Vessel",
@@ -160,7 +167,7 @@ SIGLIP_SPECS: Tuple[GateClassSpec, ...] = (
             "the hull and propeller of a boat or ship seen from underwater",
             "surface vessel floating above underwater diver",
         ),
-        min_prob=0.12,
+        min_prob=0.22,
     ),
     GateClassSpec(
         "ops_debris", "maritime_ops", "Marine Debris", "debris", "Marine Debris",
@@ -176,6 +183,13 @@ SIGLIP_SPECS: Tuple[GateClassSpec, ...] = (
         (
             "a great white shark swimming underwater showing grey back white belly and jaws",
             "large predatory shark swimming in blue ocean water",
+        ),
+    ),
+    GateClassSpec(
+        "wild_reef_shark", "wildlife", "Reef Shark", "shark", "Marine Life",
+        (
+            "a grey reef shark, tiger shark, bull shark, or nurse shark swimming above sandy seabed",
+            "underwater shark showing dorsal fin, pectoral fins, gill slits, and crescent tail",
         ),
     ),
     GateClassSpec(
@@ -283,10 +297,10 @@ SIGLIP_SPECS: Tuple[GateClassSpec, ...] = (
 # ── Gate B: BioCLIP TreeOfLife-10M Marine Species Prototypes ─────────────────
 BIOCLIP_SPECS: Tuple[BioSpeciesSpec, ...] = (
     # Sharks & Rays
-    BioSpeciesSpec("great_white_shark", "Great White Shark", "shark", "Carcharodon carcharias", "Marine Life", ("great white shark", "white shark"), is_megafauna=True),
+    BioSpeciesSpec("great_white_shark", "Great White Shark", "shark", "Carcharodon carcharias", "Marine Life", ("great white shark", "white pointer shark", "shark swimming underwater", "pelagic shark pectoral fins snout"), is_megafauna=True),
     BioSpeciesSpec("whale_shark", "Whale Shark", "whale_shark", "Rhincodon typus", "Marine Life", ("whale shark", "spotted whale shark"), is_megafauna=True),
     BioSpeciesSpec("hammerhead_shark", "Hammerhead Shark", "shark", "Sphyrna mokarran", "Marine Life", ("great hammerhead shark", "hammerhead shark"), is_megafauna=True),
-    BioSpeciesSpec("reef_shark", "Reef Shark", "shark", "Carcharhinus amblyrhynchos", "Marine Life", ("gray reef shark", "blacktip reef shark"), is_megafauna=True),
+    BioSpeciesSpec("reef_shark", "Reef Shark", "shark", "Carcharhinus amblyrhynchos", "Marine Life", ("gray reef shark", "blacktip reef shark", "carcharhinus reef shark"), is_megafauna=True),
     BioSpeciesSpec("tiger_shark", "Tiger Shark", "shark", "Galeocerdo cuvier", "Marine Life", ("tiger shark",), is_megafauna=True),
     BioSpeciesSpec("manta_ray", "Manta Ray", "ray", "Mobula birostris", "Marine Life", ("giant oceanic manta ray", "manta ray"), is_megafauna=True),
     BioSpeciesSpec("stingray", "Stingray", "ray", "Taeniura lymma", "Marine Life", ("bluespotted ribbontail ray", "stingray"), is_megafauna=False),
@@ -376,6 +390,39 @@ def _extract_crop_pair(img_rgb: np.ndarray, det: Dict[str, Any]) -> Tuple[Image.
     focused = sub.astype(np.float32) * (0.35 + 0.65 * mask_f) + bg_color * (0.65 * (1.0 - mask_f))
     focused_u8 = np.clip(focused, 0, 255).astype(np.uint8)
     return ctx_crop, Image.fromarray(focused_u8)
+
+
+def _extract_square_letterbox_pair(
+    img_rgb: np.ndarray,
+    det: Dict[str, Any],
+) -> Tuple[Image.Image, Optional[Image.Image]]:
+    """
+    Aspect-preserving square-letterboxed crop for tiny (<1.5% frame) targets.
+    Preserves silhouette proportions on a neutral 128-gray canvas instead of
+    squishing or center-cropping thin marine vertebrates during 224px ViT resize.
+    """
+    h, w = img_rgb.shape[:2]
+    x1, y1, x2, y2 = [float(v) for v in det.get("bbox", [0, 0, w, h])]
+    bw = max(2.0, x2 - x1)
+    bh = max(2.0, y2 - y1)
+    pad = max(6, int(round(0.18 * max(bw, bh))))
+
+    cx1 = max(0, int(round(x1)) - pad)
+    cy1 = max(0, int(round(y1)) - pad)
+    cx2 = min(w, int(round(x2)) + pad)
+    cy2 = min(h, int(round(y2)) + pad)
+    if cx2 <= cx1 + 2 or cy2 <= cy1 + 2:
+        cx1, cy1, cx2, cy2 = 0, 0, w, h
+
+    crop = img_rgb[cy1:cy2, cx1:cx2]
+    ch, cw = crop.shape[:2]
+    side = max(ch, cw)
+    sq = np.full((side, side, 3), 128, dtype=np.uint8)
+    oy = (side - ch) // 2
+    ox = (side - cw) // 2
+    sq[oy : oy + ch, ox : ox + cw] = crop
+    pil = Image.fromarray(sq)
+    return pil, pil
 
 
 class MarineSpeciesClassifier:
@@ -519,12 +566,169 @@ class MarineSpeciesClassifier:
                 merged.append(feats[idx_a])
         return torch.stack(merged, dim=0)
 
+    @staticmethod
+    def _boosting_couple(stage1_prior: float, stage2_score: float, alpha: float = 0.38) -> float:
+        """
+        Boosting R-CNN multiplicative probabilistic coupling:
+            P_final = (P_stage1 ^ alpha) * (P_stage2 ^ (1 - alpha))
+        Prevents fragmented low-prior reef/kelp masks from reaching high
+        confidence via additive sums while keeping crisp high-certainty hits strong.
+        """
+        p1 = max(0.05, min(0.99, float(stage1_prior)))
+        p2 = max(0.05, min(0.99, float(stage2_score)))
+        return float(min(0.99, (p1 ** alpha) * (p2 ** (1.0 - alpha))))
+
+    def classify_smoothed_embeddings(
+        self,
+        dfn_emb: Optional[np.ndarray],
+        bio_emb: Optional[np.ndarray],
+        *,
+        stage1_prior: float = 0.65,
+        area_ratio: float = 0.05,
+        raw_class: str = "",
+        is_pf: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Project temporally-smoothed 512-D DFN-CLIP + BioCLIP track hidden states
+        directly onto cached text prototypes (<0.1 ms, zero vision-encoder cost!).
+        Used by `video/temporal_rnn.py` after forward & bidirectional passes.
+        """
+        if dfn_emb is None and bio_emb is None:
+            return None
+
+        fg_idxs = [j for j, s in enumerate(SIGLIP_SPECS) if s.bucket != "distractor"]
+
+        siglip_spec: Optional[GateClassSpec] = None
+        siglip_sm = 0.0
+        sm_row = None
+
+        if dfn_emb is not None and self.siglip_text_feats is not None:
+            ev = torch.as_tensor(dfn_emb, dtype=self.siglip_text_feats.dtype, device=self.siglip_text_feats.device)
+            ev = ev / ev.norm().clamp(min=1e-6)
+            sims_row = (ev @ self.siglip_text_feats.T).cpu()
+            sm_row = torch.softmax(sims_row * 20.0, dim=-1)
+            top_idx = int(torch.argmax(sims_row).item())
+            if SIGLIP_SPECS[top_idx].bucket == "distractor":
+                return {"rejected": True, "distractor": SIGLIP_SPECS[top_idx].display_class}
+            best_fg_idx = max(fg_idxs, key=lambda j: float(sims_row[j].item()))
+            siglip_spec = SIGLIP_SPECS[best_fg_idx]
+            siglip_sm = float(sm_row[best_fg_idx].item())
+
+            if siglip_spec.bucket == "maritime_ops":
+                # Enforce minimum certainty for Security Threats / Vessels / Pipes (prevents reef caustics -> Pipe/Wreck)
+                raw_low = (raw_class or "").lower().strip()
+                if siglip_sm < siglip_spec.min_prob:
+                    if siglip_spec.slug in {"naval_mine", "submarine", "boat"} and raw_low in {"diver", "scuba diver", "person", "swimmer"}:
+                        siglip_spec = next(s for s in SIGLIP_SPECS if s.slug == "diver")
+                    else:
+                        return {"rejected": True, "distractor": "weak_ops_prior"}
+                if siglip_spec.slug in {"trash_pipe", "trash_wreckage", "trash_net"} and siglip_sm < 0.34 and raw_low in {
+                    "fish", "reef fish", "remora", "coral", "rock", "kelp", "backdrop", "still life", ""
+                }:
+                    return {"rejected": True, "distractor": "caustic_structure_guard"}
+                stage2_p = min(0.98, siglip_sm * 1.45)
+                cal = max(0.18, self._boosting_couple(stage1_prior, stage2_p, alpha=0.38))
+                return {
+                    "rejected": False,
+                    "display_class": siglip_spec.display_class,
+                    "class": siglip_spec.slug,
+                    "category": siglip_spec.category,
+                    "scientific_name": None,
+                    "confidence": round(cal, 4),
+                    "classifier_source": "temporal_rnn_dfn",
+                }
+
+        if bio_emb is not None and self.bioclip_text_feats is not None:
+            bv = torch.as_tensor(bio_emb, dtype=self.bioclip_text_feats.dtype, device=self.bioclip_text_feats.device)
+            bv = bv / bv.norm().clamp(min=1e-6)
+            bsims = (bv @ self.bioclip_text_feats.T).cpu()
+            bprobs = torch.softmax(bsims * 22.0, dim=-1)
+            top_b = int(torch.argmax(bprobs).item())
+            if BIOCLIP_SPECS[top_b].category == "Distractor":
+                return {"rejected": True, "distractor": BIOCLIP_SPECS[top_b].display_class}
+
+            siglip_slug_to_idx: Dict[str, List[int]] = {}
+            for j, spec in enumerate(SIGLIP_SPECS):
+                if spec.bucket == "wildlife":
+                    siglip_slug_to_idx.setdefault(spec.slug, []).append(j)
+
+            best_joint = -1.0
+            best_spec = BIOCLIP_SPECS[top_b]
+            best_d, best_b = siglip_sm, float(bprobs[top_b].item())
+            for s_idx, bspec in enumerate(BIOCLIP_SPECS):
+                if bspec.category == "Distractor":
+                    continue
+                b_p = float(bprobs[s_idx].item())
+                d_p = 0.0
+                if sm_row is not None:
+                    exact = [j for j in siglip_slug_to_idx.get(bspec.slug, []) if SIGLIP_SPECS[j].display_class == bspec.display_class]
+                    cands = exact or siglip_slug_to_idx.get(bspec.slug, [])
+                    if cands:
+                        d_p = max(float(sm_row[j].item()) for j in cands)
+                joint = (0.62 * d_p + 0.38 * b_p) if sm_row is not None else b_p
+                if joint > best_joint:
+                    best_joint = joint
+                    best_spec = bspec
+                    best_d, best_b = d_p, b_p
+
+            disp_cls = best_spec.display_class
+            slug = best_spec.slug
+            sci_name = best_spec.scientific_name
+            used_p = max(best_joint, 0.5 * best_d + 0.5 * best_b)
+            if siglip_spec is not None and best_d < siglip_sm and siglip_sm >= 0.22 and best_b < 0.35:
+                disp_cls = siglip_spec.display_class
+                slug = siglip_spec.slug
+                sci_name = self._lookup_sci_name(disp_cls)
+                used_p = 0.6 * siglip_sm + 0.4 * best_b
+
+            raw_low = (raw_class or "").lower().strip()
+            shark_dfn_sum = (
+                sum(float(sm_row[j].item()) for j, s in enumerate(SIGLIP_SPECS) if s.slug == "shark")
+                if sm_row is not None else 0.0
+            )
+            shark_bio_sum = sum(float(bprobs[j].item()) for j, s in enumerate(BIOCLIP_SPECS) if s.slug == "shark")
+            if raw_low in {"fish", "reef fish", "remora"} and area_ratio < 0.06:
+                strong_mega = (
+                    (slug in {"whale", "whale_shark", "dolphin", "orca"} and (siglip_sm >= 0.22 or best_b >= 0.32))
+                    or (slug == "shark" and (shark_dfn_sum >= 0.16 or shark_bio_sum >= 0.20))
+                )
+                if not strong_mega and best_b < 0.30 and best_d < 0.24:
+                    disp_cls, slug, sci_name = "Reef Fish", "fish", "Actinopterygii"
+                    used_p = max(used_p, 0.25)
+
+            stage2_p = min(0.98, max(0.22, used_p * 1.55 + 0.14 * siglip_sm))
+            cal = max(0.32, self._boosting_couple(stage1_prior, stage2_p, alpha=0.38))
+            return {
+                "rejected": False,
+                "display_class": disp_cls,
+                "class": slug,
+                "category": "Marine Life",
+                "scientific_name": sci_name,
+                "confidence": round(cal, 4),
+                "classifier_source": "temporal_rnn_bioclip",
+            }
+
+        if siglip_spec is not None:
+            stage2_p = min(0.96, max(0.22, siglip_sm * 1.5))
+            cal = max(0.30, self._boosting_couple(stage1_prior, stage2_p, alpha=0.38))
+            return {
+                "rejected": False,
+                "display_class": siglip_spec.display_class,
+                "class": siglip_spec.slug,
+                "category": siglip_spec.category,
+                "scientific_name": self._lookup_sci_name(siglip_spec.display_class),
+                "confidence": round(cal, 4),
+                "classifier_source": "temporal_rnn_dfn",
+            }
+        return None
+
     def classify_proposals(
         self,
         img_rgb: np.ndarray,
         proposals: List[Dict[str, Any]],
         *,
         track_cache: Optional[Dict[int, Dict[str, Any]]] = None,
+        return_embeddings: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Verify & re-classify every mask proposal in one batched pass.
@@ -565,12 +769,13 @@ class MarineSpeciesClassifier:
         crop_pairs = [_extract_crop_pair(img_rgb, proposals[i]) for i in pending_indices]
 
         # ── GATE A: Domain & Distractor Gate (DFN-CLIP or SigLIP-2) ──────────
+        siglip_img_feats = None
         siglip_sims = None
         siglip_sigmoids = None
         siglip_softmax = None
         if self.siglip_model is not None and self.siglip_text_feats is not None:
-            img_feats = self._encode_batch(self.siglip_model, self.siglip_preprocess, crop_pairs)
-            siglip_sims = (img_feats @ self.siglip_text_feats.T).cpu()  # [N, C]
+            siglip_img_feats = self._encode_batch(self.siglip_model, self.siglip_preprocess, crop_pairs)
+            siglip_sims = (siglip_img_feats @ self.siglip_text_feats.T).cpu()  # [N, C]
             siglip_softmax = torch.softmax(siglip_sims * 20.0, dim=-1)
             if self.siglip_has_bias:
                 siglip_sigmoids = torch.sigmoid(siglip_sims * self.siglip_logit_scale + self.siglip_logit_bias)
@@ -618,12 +823,52 @@ class MarineSpeciesClassifier:
 
             # 1) Distractor Rejection Gate
             if top_spec.bucket == "distractor":
-                logger.debug(
-                    "SigLIP-2 rejected distractor '%s' (was %s, sim=%.3f vs fg=%s %.3f)",
-                    top_spec.display_class, prop.get("raw_class"), best_dist_sim, best_fg_spec.display_class, best_fg_sim,
-                )
-                self._cache_reject(track_cache, prop)
-                continue
+                # Tiny prompted marine-fish silhouettes (<1.5% frame) over dark/mossy rocks often
+                # get low-confidence Kelp/Rock hits solely from the surrounding rectangular pad.
+                # Re-probe once with a mask-attenuated square letterbox crop before dropping.
+                raw_low_gate = str(prop.get("raw_class", "")).lower().strip()
+                if (
+                    not is_pf
+                    and raw_low_gate in {"fish", "reef fish", "shark", "sea turtle"}
+                    and area_ratio < 0.015
+                    and det_conf >= 0.22
+                    and best_dist_sim < 0.21
+                ):
+                    iso_pair = _extract_square_letterbox_pair(img_rgb, prop)
+                    iso_feat = self._encode_batch(self.siglip_model, self.siglip_preprocess, [iso_pair])[0]
+                    iso_sims = (iso_feat @ self.siglip_text_feats.T).cpu()
+                    iso_sm = torch.softmax(iso_sims * 20.0, dim=-1)
+                    iso_sig = (
+                        torch.sigmoid(iso_sims * self.siglip_logit_scale + self.siglip_logit_bias)
+                        if self.siglip_has_bias
+                        else iso_sm
+                    )
+                    iso_top_idx = int(torch.argmax(iso_sims).item())
+                    if SIGLIP_SPECS[iso_top_idx].bucket != "distractor":
+                        sims_row = iso_sims
+                        sm_row = iso_sm
+                        sig_row = iso_sig
+                        top_idx = iso_top_idx
+                        top_spec = SIGLIP_SPECS[top_idx]
+                        best_dist_idx = max(dist_idxs, key=lambda j: float(sims_row[j].item()))
+                        best_dist_sim = float(sims_row[best_dist_idx].item())
+                        best_dist_sig = float(sig_row[best_dist_idx].item())
+                        best_fg_idx = max(fg_idxs, key=lambda j: float(sims_row[j].item()))
+                        best_fg_spec = SIGLIP_SPECS[best_fg_idx]
+                        best_fg_sim = float(sims_row[best_fg_idx].item())
+                        best_fg_sig = float(sig_row[best_fg_idx].item())
+                        best_fg_sm = float(sm_row[best_fg_idx].item())
+                        crop_pairs[local_i] = iso_pair
+                        if siglip_img_feats is not None:
+                            siglip_img_feats[local_i] = iso_feat
+
+                if top_spec.bucket == "distractor":
+                    logger.debug(
+                        "SigLIP-2 rejected distractor '%s' (was %s, sim=%.3f vs fg=%s %.3f)",
+                        top_spec.display_class, prop.get("raw_class"), best_dist_sim, best_fg_spec.display_class, best_fg_sim,
+                    )
+                    self._cache_reject(track_cache, prop)
+                    continue
 
             # Reject if distractor cosine similarity closely rivals a weak foreground guess
             margin = best_fg_sim - best_dist_sim
@@ -640,8 +885,44 @@ class MarineSpeciesClassifier:
                 self._cache_reject(track_cache, prop)
                 continue
 
-            # 2) Maritime Ops / Non-Biological Target -> verified directly by SigLIP-2
+            # 2) Maritime Ops / Non-Biological Target -> verified directly by DFN-CLIP / SigLIP-2
+            raw_low = str(prop.get("raw_class", "")).lower().strip()
+            # Preserve high-confidence silhouetted scuba divers (often near edge/camera rig)
+            # from being routed to BioCLIP where animal-only classes turn them into Remora.
+            if (
+                raw_low in {"diver", "scuba diver", "person", "swimmer"}
+                and det_conf >= 0.45
+                and area_ratio >= 0.012
+                and top_spec.bucket != "distractor"
+                and (best_fg_spec.bucket == "wildlife" or best_fg_spec.slug == "diver")
+            ):
+                best_fg_spec = next(s for s in SIGLIP_SPECS if s.slug == "diver")
+                best_fg_idx = SIGLIP_SPECS.index(best_fg_spec)
+                best_fg_sig = max(float(sig_row[best_fg_idx].item()), 0.12)
+                best_fg_sm = max(float(sm_row[best_fg_idx].item()), 0.22)
+
+            # Prevent small Stage-1 fish (<3.5% frame) over dark sand from
+            # being mislabeled as Shipwreck / Subsea Pipe / Boat / Survey Grid in Gate A.
+            if (
+                best_fg_spec.bucket == "maritime_ops"
+                and raw_low in {"fish", "reef fish", "shark", "sea turtle"}
+                and area_ratio < 0.035
+                and best_fg_spec.slug in {"trash_wreckage", "trash_pipe", "trash_net", "debris", "boat", "equipment", "submarine"}
+                and best_fg_sm < 0.55
+            ):
+                wild_idxs = [j for j in fg_idxs if SIGLIP_SPECS[j].bucket == "wildlife"]
+                if wild_idxs:
+                    w_idx = max(wild_idxs, key=lambda j: float(sims_row[j].item()))
+                    best_fg_spec = SIGLIP_SPECS[w_idx]
+                    best_fg_sim = float(sims_row[w_idx].item())
+                    best_fg_sig = float(sig_row[w_idx].item())
+                    best_fg_sm = float(sm_row[w_idx].item())
+
             if best_fg_spec.bucket == "maritime_ops":
+                # Prevent dark scuba gear + tank silhouettes from flipping a YOLOE diver/person into Pipe/Wreck/Vessel/Mine
+                if best_fg_spec.slug in {"boat", "naval_mine", "submarine", "trash_pipe", "trash_wreckage", "trash_net"} and best_fg_sm < max(best_fg_spec.min_prob, 0.36):
+                    if raw_low in {"diver", "scuba diver", "person", "swimmer"} and det_conf >= 0.35:
+                        best_fg_spec = next(s for s in SIGLIP_SPECS if s.slug == "diver")
                 # Guard against false Scuba Diver or Security Threats on murky kelp/shadows
                 if best_fg_spec.slug == "diver" and best_fg_sig < 0.04 and det_conf < 0.35:
                     self._cache_reject(track_cache, prop)
@@ -649,21 +930,29 @@ class MarineSpeciesClassifier:
                 if best_fg_spec.category == "Security Threat" and best_fg_sig < best_fg_spec.min_prob:
                     self._cache_reject(track_cache, prop)
                     continue
+                if best_fg_spec.slug in {"trash_pipe", "trash_wreckage", "trash_net"} and best_fg_sig < best_fg_spec.min_prob:
+                    self._cache_reject(track_cache, prop)
+                    continue
                 if best_fg_sig < best_fg_spec.min_prob and det_conf < 0.40:
                     self._cache_reject(track_cache, prop)
                     continue
 
-                # Calibrated display confidence combining detector localization & SigLIP verification
-                cal_conf = min(0.98, max(0.30, 0.45 * det_conf + 0.55 * min(0.98, best_fg_sm * 1.15 + best_fg_sig * 0.45)))
+                # Boosting R-CNN multiplicative probabilistic coupling: P_final = P_s1^0.38 * P_s2^0.62
+                s1_prior = float(prop.get("stage1_prior", det_conf))
+                s2_score = min(0.98, best_fg_sm * 1.25 + best_fg_sig * 0.40)
+                cal_conf = max(0.18, self._boosting_couple(s1_prior, s2_score, alpha=0.38))
                 gate_decisions[local_i] = {
                     "display_class": best_fg_spec.display_class,
                     "class": best_fg_spec.slug,
                     "category": best_fg_spec.category,
                     "scientific_name": None,
                     "confidence": round(cal_conf, 4),
-                    "classifier_source": "siglip2",
+                    "stage2_score": round(s2_score, 4),
+                    "classifier_source": "dfn_clip" if not self.siglip_has_bias else "siglip2",
                     "siglip_label": best_fg_spec.display_class,
                     "siglip_score": round(best_fg_sig, 4),
+                    "_dfn_emb": siglip_img_feats[local_i].detach().cpu().numpy() if (return_embeddings and siglip_img_feats is not None) else None,
+                    "_bio_emb": None,
                 }
                 continue
 
@@ -675,6 +964,7 @@ class MarineSpeciesClassifier:
                     "siglip_spec": best_fg_spec,
                     "siglip_sig": best_fg_sig,
                     "siglip_sm": best_fg_sm,
+                    "dist_margin": float(best_fg_sim - best_dist_sim),
                     "area_ratio": area_ratio,
                     "det_conf": det_conf,
                 }
@@ -702,6 +992,16 @@ class MarineSpeciesClassifier:
             bio_sims = (bio_feats @ self.bioclip_text_feats.T).cpu()  # [M, S]
             bio_probs = torch.softmax(bio_sims * 22.0, dim=-1)
 
+            # Optional calibrated MarineCLIPProbe head (`outputs/checkpoints/clip_probe.pt`)
+            from detection.learned_probe import get_learned_probe
+            probe = get_learned_probe([s.key for s in BIOCLIP_SPECS], device=self.device)
+            if probe is not None:
+                sub_dfn = siglip_img_feats[bio_sub_indices] if siglip_img_feats is not None else None
+                probe_probs = probe.predict_probs(sub_dfn, bio_feats, len(BIOCLIP_SPECS))
+                if float(probe_probs.sum().item()) > 0.0:
+                    w_p = probe.blend_weight
+                    bio_probs = (1.0 - w_p) * bio_probs + w_p * probe_probs
+
             # Build slug -> best Gate-A softmax probability lookup for true joint consensus
             siglip_slug_to_idx: Dict[str, List[int]] = {}
             for j, spec in enumerate(SIGLIP_SPECS):
@@ -726,8 +1026,15 @@ class MarineSpeciesClassifier:
                 top_bio = BIOCLIP_SPECS[top_bio_idx]
                 top_bio_prob = float(probs_row[top_bio_idx].item())
 
-                # 1) Reject if BioCLIP itself identifies the crop as Giant Kelp / Seaweed / Algae
-                if top_bio.category == "Distractor":
+                # 1) Reject if BioCLIP itself identifies the crop as Giant Kelp / Seaweed / Algae,
+                #    unless Gate A strongly confirmed Reef Fish / fish well above distractors
+                #    (green-cyan schooling water often nudges BioCLIP toward Marine Algae).
+                dist_margin = float(prior.get("dist_margin", 0.0))
+                dfn_strong_fish = (
+                    (siglip_spec is not None and siglip_spec.slug in {"fish", "barracuda"} and dist_margin >= 0.050 and siglip_sm >= 0.14)
+                    or (raw_low in {"fish", "reef fish"} and dist_margin >= 0.085)
+                )
+                if top_bio.category == "Distractor" and not dfn_strong_fish:
                     logger.debug("BioCLIP rejected biological distractor '%s' (p=%.3f)", top_bio.display_class, top_bio_prob)
                     gate_decisions[local_i] = None
                     self._cache_reject(track_cache, prop)
@@ -758,12 +1065,16 @@ class MarineSpeciesClassifier:
                         best_joint_dfn = d_p
                         best_joint_bio = b_p
 
-                # 3) Prompt-Free unknown-token precision gate (kills dragonfly / waistband / peak / snowflake)
+                # 3) Prompt-Free unknown-token precision gate (kills shadows & reef clutter)
                 if is_pf and not mapped_known:
                     if best_joint_score < 0.21 and best_joint_dfn < 0.25 and best_joint_bio < 0.34:
                         gate_decisions[local_i] = None
                         self._cache_reject(track_cache, prop)
                         continue
+                if is_pf and best_joint_dfn < 0.12 and best_joint_bio < 0.14:
+                    gate_decisions[local_i] = None
+                    self._cache_reject(track_cache, prop)
+                    continue
 
                 # Reject weak generic Coral slabs on large low-confidence blobs
                 if best_joint_spec.slug == "coral" and area_ratio > 0.45 and best_joint_bio < 0.70:
@@ -776,12 +1087,22 @@ class MarineSpeciesClassifier:
                 sci_name: Optional[str] = best_joint_spec.scientific_name
                 used_prob = max(best_joint_score, 0.5 * best_joint_dfn + 0.5 * best_joint_bio)
 
-                # 4) Preserve strong DFN-CLIP species ID when BioCLIP is uncertain on low-res/tinted crops
+                # Compute combined family probability for multi-species sharks so 5 shark
+                # sub-species splitting softmax mass still outvote tiny-fish overwrites.
+                shark_dfn_sum = (
+                    sum(float(sm_row[j].item()) for j, s in enumerate(SIGLIP_SPECS) if s.slug == "shark")
+                    if sm_row is not None else 0.0
+                )
+                shark_bio_sum = sum(float(probs_row[j].item()) for j, s in enumerate(BIOCLIP_SPECS) if s.slug == "shark")
+
+                # 4) Preserve strong DFN-CLIP species ID when BioCLIP is uncertain on low-res/tinted/benthic crops
+                dfn_thresh = 0.14 if (siglip_spec is not None and siglip_spec.slug == "shark") else 0.22
                 if (
                     siglip_spec is not None
-                    and best_joint_dfn < siglip_sm
-                    and siglip_sm >= 0.22
-                    and best_joint_bio < 0.35
+                    and (
+                        (best_joint_dfn < siglip_sm and siglip_sm >= dfn_thresh and best_joint_bio < 0.35)
+                        or (siglip_spec.slug == "shark" and siglip_sm >= 0.15 and best_joint_spec.slug in {"coral", "manatee", "holothurian"} and best_joint_bio < 0.18)
+                    )
                 ):
                     disp_cls = siglip_spec.display_class
                     slug = siglip_spec.slug
@@ -789,37 +1110,44 @@ class MarineSpeciesClassifier:
                     used_prob = 0.6 * siglip_sm + 0.4 * best_joint_bio
 
                 # 5) Truthful small-fish guard: don't hallucinate Clownfish/Squid/Coral/Manta Ray
-                # on tiny (<6%) `raw='fish'` crops (like remoras around a whale shark) when
-                # classifiers are uncertain — UNLESS a strong whale/shark signal exists (e.g. whale calf!)
+                # on tiny (<6%) `raw='fish'` crops when uncertain — while NEVER erasing verified Sharks.
                 if raw_low in {"fish", "reef fish", "remora"} and area_ratio < 0.06:
                     strong_megafauna = (
-                        slug in {"whale", "whale_shark", "shark", "dolphin", "orca"}
-                        and (siglip_sm >= 0.22 or best_joint_bio >= 0.32)
+                        (slug in {"whale", "whale_shark", "dolphin", "orca"} and (siglip_sm >= 0.22 or best_joint_bio >= 0.32))
+                        or (slug == "shark" and (shark_dfn_sum >= 0.16 or shark_bio_sum >= 0.20) and (area_ratio >= 0.018 or not is_pf))
                     )
                     if not strong_megafauna and best_joint_bio < 0.30 and best_joint_dfn < 0.24:
                         disp_cls, slug, sci_name = "Reef Fish", "fish", "Actinopterygii"
                         used_prob = max(used_prob, 0.25)
 
-                # 6) Tiny crop megafauna guard (generic <1.5% non-whale specks)
-                elif area_ratio < 0.015 and best_joint_spec.is_megafauna and best_joint_bio < 0.55 and siglip_sm < 0.24:
+                # 6) Tiny crop megafauna guard (<1.5% area specks, e.g. 0.7% PF remoras next to whale shark)
+                elif (
+                    area_ratio < 0.015
+                    and best_joint_spec.is_megafauna
+                    and best_joint_bio < 0.55
+                    and siglip_sm < 0.24
+                    and (is_pf or not (slug == "shark" and shark_dfn_sum >= 0.22))
+                ):
                     disp_cls, slug, sci_name = "Fish", "fish", "Actinopterygii"
                     used_prob = max(used_prob, 0.22)
 
-                # Calibrated confidence reflecting localization + joint DFN-CLIP/BioCLIP certainty
-                cal_conf = min(
-                    0.99,
-                    max(0.32, 0.28 * det_conf + 0.52 * min(1.0, used_prob * 1.45) + 0.20 * min(1.0, siglip_sm + siglip_sig * 0.5)),
-                )
+                # Boosting R-CNN multiplicative probabilistic coupling: P_final = P_s1^0.38 * P_s2^0.62
+                s1_prior = float(prop.get("stage1_prior", det_conf))
+                s2_score = min(0.98, max(0.22, used_prob * 1.55 + 0.14 * siglip_sm + 0.08 * siglip_sig))
+                cal_conf = max(0.32, self._boosting_couple(s1_prior, s2_score, alpha=0.38))
                 gate_decisions[local_i] = {
                     "display_class": disp_cls,
                     "class": slug,
                     "category": "Marine Life",
                     "scientific_name": sci_name,
                     "confidence": round(cal_conf, 4),
+                    "stage2_score": round(s2_score, 4),
                     "classifier_source": "dfn_bioclip",
                     "bioclip_prob": round(best_joint_bio, 4),
                     "dfn_prob": round(best_joint_dfn, 4),
                     "siglip_label": siglip_spec.display_class if siglip_spec else None,
+                    "_dfn_emb": siglip_img_feats[local_i].detach().cpu().numpy() if (return_embeddings and siglip_img_feats is not None) else None,
+                    "_bio_emb": bio_feats[b_i].detach().cpu().numpy() if return_embeddings else None,
                 }
 
         # Merge verified decisions back onto proposals
@@ -834,7 +1162,11 @@ class MarineSpeciesClassifier:
             if dec.get("scientific_name"):
                 item["scientific_name"] = dec["scientific_name"]
             item["confidence"] = dec["confidence"]
+            item["stage2_score"] = dec.get("stage2_score", dec["confidence"])
             item["classifier_source"] = dec["classifier_source"]
+            if return_embeddings:
+                item["_dfn_emb"] = dec.get("_dfn_emb")
+                item["_bio_emb"] = dec.get("_bio_emb")
             verified_out[orig_idx] = item
 
             tid = item.get("track_id")
