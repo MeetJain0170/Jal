@@ -1,0 +1,43 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# JalDrishti — Jetson Orin Nano / NX Edge Container (L4T JetPack 6 / CUDA)
+# ─────────────────────────────────────────────────────────────────────────────
+# Build on Jetson:
+#   docker build -f edge/Dockerfile.jetson -t jaldrishti:jetson .
+# Run offline onboard AUV/ROV:
+#   docker run --runtime nvidia --network host -e JALDRISHTI_PROFILE=lite jaldrishti:jetson
+# ─────────────────────────────────────────────────────────────────────────────
+
+FROM dustynv/l4t-pytorch:r36.2.0
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOST=0.0.0.0 \
+    PORT=5500 \
+    JALDRISHTI_PROFILE=lite \
+    ENABLE_MIDAS=false \
+    ENABLE_BIOCLIP=false \
+    ENABLE_YOLOE_PROMPT_FREE=false \
+    HF_HUB_OFFLINE=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    libgl1 \
+    libglib2.0-0 \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip3 install --no-cache-dir flask flask-cors pillow scipy scikit-image ultralytics gunicorn lap
+
+COPY . .
+
+RUN mkdir -p outputs/gallery outputs/checkpoints outputs/videos outputs/incidents
+
+EXPOSE 5500
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD curl -f http://localhost:${PORT}/api/health || exit 1
+
+CMD ["sh", "-c", "gunicorn --bind 0.0.0.0:${PORT} --workers 1 --threads 2 --timeout 180 wsgi:app"]

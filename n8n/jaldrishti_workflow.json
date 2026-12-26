@@ -1,5 +1,5 @@
 {
-  "name": "JalDrishti Maritime Alert & RAG Dispatcher",
+  "name": "JalDrishti Maritime Alert, Telegram & Dive Log Dispatcher",
   "nodes": [
     {
       "parameters": {
@@ -12,7 +12,7 @@
       "name": "JalDrishti Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [220, 300]
+      "position": [200, 320]
     },
     {
       "parameters": {
@@ -52,18 +52,44 @@
       "name": "Route by Alert Level",
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3,
-      "position": [480, 300]
+      "position": [460, 320]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "={{ '🚨 RED MARITIME ALERT (' + $json.body.threat_score + '/100)\\nFile: ' + $json.body.filename + '\\nTargets: ' + $json.body.detection_count + '\\nSummary: ' + ($json.body.mission_brief?.summary || 'Immediate operator review required.') }}"
+      },
+      "id": "telegram-red",
+      "name": "Telegram Red Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [740, 180],
+      "disabled": true,
+      "notes": "Enable and attach Telegram Bot credential + TELEGRAM_CHAT_ID env var."
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "={{ '⚠️ YELLOW CAUTION (' + $json.body.threat_score + '/100)\\nFile: ' + $json.body.filename + '\\nTargets: ' + $json.body.detection_count + '\\nSummary: ' + ($json.body.mission_brief?.summary || 'Monitor marine proximity.') }}"
+      },
+      "id": "telegram-yellow",
+      "name": "Telegram Yellow Caution",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [740, 340],
+      "disabled": true,
+      "notes": "Enable and attach Telegram Bot credential + TELEGRAM_CHAT_ID env var."
     },
     {
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ { status: 'dispatched', alert_level: $json.body.alert_level, detections: $json.body.detection_count, timestamp: $now } }}"
+        "responseBody": "={{ { status: 'dispatched', alert_level: $json.body.alert_level, threat_score: $json.body.threat_score, detections: $json.body.detection_count, timestamp: $now } }}"
       },
       "id": "respond-ok",
       "name": "Acknowledge JalDrishti",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1,
-      "position": [760, 300]
+      "position": [1020, 320]
     }
   ],
   "connections": {
@@ -72,10 +98,16 @@
     },
     "Route by Alert Level": {
       "main": [
-        [{ "node": "Acknowledge JalDrishti", "type": "main", "index": 0 }],
-        [{ "node": "Acknowledge JalDrishti", "type": "main", "index": 0 }],
+        [{ "node": "Telegram Red Alert", "type": "main", "index": 0 }],
+        [{ "node": "Telegram Yellow Caution", "type": "main", "index": 0 }],
         [{ "node": "Acknowledge JalDrishti", "type": "main", "index": 0 }]
       ]
+    },
+    "Telegram Red Alert": {
+      "main": [[{ "node": "Acknowledge JalDrishti", "type": "main", "index": 0 }]]
+    },
+    "Telegram Yellow Caution": {
+      "main": [[{ "node": "Acknowledge JalDrishti", "type": "main", "index": 0 }]]
     }
   },
   "active": false,
