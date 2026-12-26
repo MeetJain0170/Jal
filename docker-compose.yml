@@ -4,7 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        PRELOAD_MIDAS: "true"
+        PRELOAD_MIDAS: "${PRELOAD_MIDAS:-false}"
     image: jaldrishti:latest
     container_name: jaldrishti
     ports:
@@ -12,11 +12,21 @@ services:
     environment:
       PORT: "5500"
       JALDRISHTI_PROFILE: "${JALDRISHTI_PROFILE:-balanced}"
+      LAZY_LOAD_MODELS: "${LAZY_LOAD_MODELS:-false}"
       DETECTION_MODE: "${DETECTION_MODE:-marine_clean}"
       ENABLE_MIDAS: "${ENABLE_MIDAS:-true}"
       MODEL_URL: "${MODEL_URL:-}"
+      UNDERWATER_YOLO_URL: "${UNDERWATER_YOLO_URL:-}"
+      CLIP_PROBE_URL: "${CLIP_PROBE_URL:-}"
       N8N_WEBHOOK_URL: "${N8N_WEBHOOK_URL:-}"
+      N8N_WEBHOOK_SECRET: "${N8N_WEBHOOK_SECRET:-}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      REDIS_URL: "${REDIS_URL:-}"
+      DATABASE_URL: "${DATABASE_URL:-}"
+      S3_BUCKET: "${S3_BUCKET:-}"
+      S3_ENDPOINT_URL: "${S3_ENDPOINT_URL:-}"
+      S3_ACCESS_KEY_ID: "${S3_ACCESS_KEY_ID:-}"
+      S3_SECRET_ACCESS_KEY: "${S3_SECRET_ACCESS_KEY:-}"
     volumes:
       - jaldrishti_gallery:/app/outputs/gallery
       - jaldrishti_hf_cache:/app/.cache/huggingface
@@ -28,7 +38,62 @@ services:
       retries: 3
       start_period: 25s
 
-  # Optional n8n automation engine: `docker compose --profile automation up`
+  # ── Scale Profile (`docker compose --profile scale up`) ────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: jaldrishti-redis
+    profiles: ["scale"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    restart: unless-stopped
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: jaldrishti-postgres
+    profiles: ["scale"]
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-jaldrishti}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-jaldrishti}"
+      POSTGRES_DB: "${POSTGRES_DB:-jaldrishti}"
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - jaldrishti_pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:latest
+    container_name: jaldrishti-minio
+    profiles: ["scale"]
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: "${S3_ACCESS_KEY_ID:-minioadmin}"
+      MINIO_ROOT_PASSWORD: "${S3_SECRET_ACCESS_KEY:-minioadmin}"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - jaldrishti_minio:/data
+    restart: unless-stopped
+
+  worker:
+    image: jaldrishti:latest
+    container_name: jaldrishti-worker
+    profiles: ["scale"]
+    depends_on:
+      - redis
+      - postgres
+    command: ["sh", "-c", "rq worker jaldrishti --url ${REDIS_URL:-redis://redis:6379/0}"]
+    environment:
+      REDIS_URL: "${REDIS_URL:-redis://redis:6379/0}"
+      DATABASE_URL: "${DATABASE_URL:-postgresql://jaldrishti:jaldrishti@postgres:5432/jaldrishti}"
+      JALDRISHTI_PROFILE: "${JALDRISHTI_PROFILE:-balanced}"
+      MODEL_URL: "${MODEL_URL:-}"
+    volumes:
+      - jaldrishti_hf_cache:/app/.cache/huggingface
+    restart: unless-stopped
+
+  # ── Automation Profile (`docker compose --profile automation up`) ──────────
   n8n:
     image: n8nio/n8n:latest
     container_name: jaldrishti-n8n
@@ -46,4 +111,6 @@ services:
 volumes:
   jaldrishti_gallery:
   jaldrishti_hf_cache:
+  jaldrishti_pgdata:
+  jaldrishti_minio:
   jaldrishti_n8n:
