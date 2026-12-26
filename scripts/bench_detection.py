@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from analysis.threat_analysis import compute_threat_score
-from detection.pipeline import get_marine_pipeline
+from detection.pipeline import get_detection_pipeline
 from enhance import enhance_best
 from model_loader import load_model
 
@@ -51,7 +51,7 @@ DEFAULT_CASES: List[Dict[str, Any]] = [
 
 def run_benchmark(cases: List[Dict[str, Any]]) -> Dict[str, Any]:
     unet = load_model()
-    pipe = get_marine_pipeline()
+    pipe = get_detection_pipeline()
 
     results: List[Dict[str, Any]] = []
     passed = 0
