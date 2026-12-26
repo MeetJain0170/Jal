@@ -3,10 +3,13 @@ from __future__ import annotations
 import io
 import os
 import json
+import hmac
+import hashlib
 import base64
 import time
 import uuid
 import logging
+from collections import defaultdict, deque
 
 import numpy as np
 from PIL import Image
@@ -32,8 +35,32 @@ logger = logging.getLogger("JalAPI")
 torch.set_num_threads(min(4, max(1, (os.cpu_count() or 2) // 2)))
 
 app = Flask(__name__, static_folder="static")
+app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_MB", "250")) * 1024 * 1024
 CORS(app)
 DETECTOR_REVISION = "v7-boosting-yoloe-rnn-video"
+
+_RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "120"))
+_RATE_BUCKETS: dict[str, deque] = defaultdict(deque)
+_METRICS = {
+    "requests_total": 0,
+    "enhance_seconds_sum": 0.0,
+    "detect_seconds_sum": 0.0,
+    "feedback_total": 0,
+}
+
+
+@app.before_request
+def _track_and_limit():
+    _METRICS["requests_total"] += 1
+    if request.method == "POST" and request.path in {"/api/enhance", "/api/detect", "/api/video/upload"}:
+        ip = request.headers.get("X-Forwarded-For", request.remote_addr or "local").split(",")[0].strip()
+        now = time.time()
+        bucket = _RATE_BUCKETS[ip]
+        while bucket and now - bucket[0] > 60.0:
+            bucket.popleft()
+        if len(bucket) >= _RATE_LIMIT_PER_MIN:
+            return jsonify({"error": "Rate limit exceeded. Please wait a moment and retry."}), 429
+        bucket.append(now)
 
 _MODEL: UNet | None = None
 _DETECTOR_CACHE = {}
@@ -1001,12 +1028,149 @@ def rag_query():
 def agent_brief():
     try:
         from agent.analyst import generate_mission_brief
+        from db.store import get_store
         data = request.get_json(force=True, silent=True) or {}
         brief = generate_mission_brief(data)
+        try:
+            water = data.get("water") or {}
+            get_store().record_mission(
+                media_type=str(data.get("media_type") or "image"),
+                filename=str(data.get("filename") or "frame"),
+                alert_level=str(brief.get("alert_level") or "Green"),
+                threat_score=float(brief.get("threat_score") or 0.0),
+                detection_count=len(data.get("detections") or []),
+                visibility_m=water.get("visibility_range_meters"),
+                summary=str(brief.get("summary") or "")[:500],
+            )
+        except Exception:
+            pass
         return jsonify(brief)
     except Exception as e:
         logger.error(f"Agent brief failed: {e}")
         return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/rag/ask", methods=["POST"])
+def rag_ask():
+    """Ask natural-language questions across maritime SOPs and persisted survey history."""
+    try:
+        from rag.retriever import retrieve_context
+        from db.store import get_store
+        data = request.get_json(force=True, silent=True) or {}
+        question = str(data.get("question") or data.get("query") or "").strip()
+        if not question:
+            return jsonify({"error": "question is required"}), 400
+        docs = retrieve_context(question, top_k=4)
+        missions = get_store().list_missions(limit=10)
+
+        api_key = getattr(config, "GEMINI_API_KEY", "")
+        answer = ""
+        mode = "local_hybrid_rag"
+        if api_key:
+            try:
+                from google import genai
+                client = genai.Client(api_key=api_key)
+                prompt = (
+                    "Answer the marine analyst question concisely using ONLY the provided SOP context and mission logs. "
+                    "Cite relevant document titles or mission filenames.\n\n"
+                    f"Question: {question}\nSOP Context: {json.dumps(docs)}\nRecent Missions: {json.dumps(missions[:6])}"
+                )
+                resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+                answer = (resp.text or "").strip()
+                mode = "gemini_hybrid_rag"
+            except Exception as exc:
+                logger.warning("Gemini rag_ask fallback: %s", exc)
+
+        if not answer:
+            top_snippets = [f"{d.get('title')}: {d.get('guidance') or d.get('content', '')}" for d in docs[:2]]
+            mission_note = (
+                f" Across {len(missions)} logged survey(s), latest was '{missions[0]['filename']}' "
+                f"({missions[0].get('alert_level')} alert, {missions[0].get('detection_count')} detections)."
+                if missions else ""
+            )
+            answer = " ".join(top_snippets) + mission_note
+
+        return jsonify({
+            "success": True,
+            "mode": mode,
+            "question": question,
+            "answer": answer.strip(),
+            "sources": [{"id": d.get("id"), "title": d.get("title"), "category": d.get("category")} for d in docs],
+            "missions_checked": len(missions),
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/feedback", methods=["POST"])
+def submit_feedback():
+    """Active-learning species correction endpoint for future Track 2 retraining."""
+    try:
+        from db.store import get_store
+        data = request.get_json(force=True, silent=True) or {}
+        predicted = str(data.get("predicted_label") or "").strip()
+        corrected = str(data.get("corrected_label") or "").strip()
+        if not predicted or not corrected:
+            return jsonify({"error": "predicted_label and corrected_label are required"}), 400
+        row_id = get_store().record_feedback(
+            filename=str(data.get("filename") or "frame"),
+            predicted_label=predicted,
+            corrected_label=corrected,
+            confidence=data.get("confidence"),
+            bbox=data.get("bbox"),
+            notes=str(data.get("notes") or ""),
+        )
+        _METRICS["feedback_total"] += 1
+        return jsonify({"success": True, "id": row_id})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/feedback/export")
+def export_feedback():
+    try:
+        from db.store import get_store
+        rows = get_store().list_feedback(limit=1000)
+        if request.args.get("format", "").lower() == "csv":
+            lines = ["id,created_at,filename,predicted_label,corrected_label,confidence"]
+            for r in rows:
+                lines.append(
+                    f"{r['id']},{r['created_at']},{r['filename']},{r['predicted_label']},{r['corrected_label']},{r.get('confidence') or ''}"
+                )
+            return Response("\n".join(lines), mimetype="text/csv")
+        return jsonify({"success": True, "count": len(rows), "feedback": rows})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/missions")
+def list_missions():
+    try:
+        from db.store import get_store
+        rows = get_store().list_missions(limit=50)
+        return jsonify({"success": True, "count": len(rows), "missions": rows})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/metrics")
+def prometheus_metrics():
+    """Prometheus-compatible observability endpoint."""
+    from db.store import get_store
+    try:
+        missions_n = len(get_store().list_missions(limit=500))
+    except Exception:
+        missions_n = 0
+    body = "\n".join([
+        "# TYPE jaldrishti_requests_total counter",
+        f"jaldrishti_requests_total {_METRICS['requests_total']}",
+        "# TYPE jaldrishti_feedback_total counter",
+        f"jaldrishti_feedback_total {_METRICS['feedback_total']}",
+        "# TYPE jaldrishti_missions_total gauge",
+        f"jaldrishti_missions_total {missions_n}",
+        "",
+    ])
+    return Response(body, mimetype="text/plain; version=0.0.4; charset=utf-8")
 
 
 @app.route("/api/webhooks/n8n", methods=["POST"])
@@ -1042,10 +1206,17 @@ def trigger_n8n_webhook():
                 "payload": envelope,
             })
 
+        raw_body = json.dumps(envelope).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        secret = os.environ.get("N8N_WEBHOOK_SECRET", "").strip()
+        if secret:
+            sig = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+            headers["X-JalDrishti-Signature"] = f"sha256={sig}"
+
         req = urllib.request.Request(
             webhook_url,
-            data=json.dumps(envelope).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            data=raw_body,
+            headers=headers,
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=10) as resp:

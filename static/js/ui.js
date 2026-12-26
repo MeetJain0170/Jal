@@ -13,6 +13,7 @@ import {
   clearGalleryAPI,
   generateAgentBrief,
   dispatchN8nWebhook,
+  submitFeedback,
 } from './api.js?v=20261225f';
 
 const $ = id => document.getElementById(id);
@@ -524,11 +525,28 @@ function applyDetect(data) {
               <span class="detect-name">${String(d.display_class || d.class).replace(/</g, '&lt;')}</span>
               <span class="detect-cat">${String(d.category || 'Object').replace(/</g, '&lt;')}${sciHtml}</span>
             </div>
-            <span class="detect-conf" style="color:${color};">${pct}%</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button type="button" class="btn btn-ghost btn-sm detect-flag-btn" title="Report wrong species label for retraining" style="padding:2px 6px;font-size:0.65rem;">Flag</button>
+              <span class="detect-conf" style="color:${color};">${pct}%</span>
+            </div>
           </div>
           <div class="conf-track">
             <div class="conf-fill" style="width:${pct}%;background:${color};"></div>
           </div>`;
+        row.querySelector('.detect-flag-btn')?.addEventListener('click', async e => {
+          e.stopPropagation();
+          const predicted = String(d.display_class || d.class || 'unknown');
+          const corrected = window.prompt(`Correct label for "${predicted}" (saved to active-learning queue):`, '');
+          if (!corrected || !corrected.trim()) return;
+          const res = await submitFeedback({
+            filename: window._lastEnhanced?._originalFile?.name || 'frame.png',
+            predicted_label: predicted,
+            corrected_label: corrected.trim(),
+            confidence: d.confidence,
+            bbox: d.bbox || [],
+          });
+          toast(res?.success ? `Saved correction: ${predicted} -> ${corrected.trim()}` : 'Could not save feedback', res?.success ? 'ok' : 'error');
+        });
         row.addEventListener('mouseenter', () => setHoveredDetection(idx));
         row.addEventListener('mouseleave', () => setHoveredDetection(-1));
         dl.appendChild(row);

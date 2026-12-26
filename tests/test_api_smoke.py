@@ -120,3 +120,33 @@ def test_rag_agent_and_n8n_preview():
     n8n = r3.get_json()
     assert n8n["success"] is True
     assert "payload" in n8n
+
+
+def test_metrics_feedback_missions_and_rag_ask():
+    client = api.app.test_client()
+
+    rm = client.get("/metrics")
+    assert rm.status_code == 200
+    assert b"jaldrishti_requests_total" in rm.data
+
+    rf = client.post(
+        "/api/feedback",
+        json={"filename": "shark.jpg", "predicted_label": "Reef Fish", "corrected_label": "Great White Shark", "confidence": 0.59},
+    )
+    assert rf.status_code == 200
+    assert rf.get_json()["success"] is True
+
+    rexp = client.get("/api/feedback/export")
+    assert rexp.status_code == 200
+    assert rexp.get_json()["count"] >= 1
+
+    rmis = client.get("/api/missions")
+    assert rmis.status_code == 200
+    assert rmis.get_json()["success"] is True
+
+    rask = client.post("/api/rag/ask", json={"question": "How should divers handle a reef shark in turbid water?"})
+    assert rask.status_code == 200
+    ask_body = rask.get_json()
+    assert ask_body["success"] is True
+    assert len(ask_body["answer"]) > 10
+

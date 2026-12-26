@@ -96,6 +96,15 @@ export async function dispatchN8nWebhook(payload) {
   return parseJSON(r);
 }
 
+export async function submitFeedback(payload) {
+  const r = await fetch(`${BASE}/api/feedback`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJSON(r);
+}
+
 export async function fetchVideoSamples() {
   const r = await fetch(`${BASE}/api/video/samples`);
   return parseJSON(r);
