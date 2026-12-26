@@ -9,8 +9,14 @@ services:
       - key: PORT
         value: "10000"
       - key: JALDRISHTI_PROFILE
-        value: lite
+        value: cloud
+      - key: LAZY_LOAD_MODELS
+        value: "true"
       - key: ENABLE_MIDAS
         value: "true"
       - key: MODEL_URL
+        value: https://huggingface.co/datasets/Meet-Jain-0170/JalDrishti/resolve/main/best_model.pth
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: N8N_WEBHOOK_URL
         sync: false

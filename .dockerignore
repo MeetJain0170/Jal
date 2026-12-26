@@ -1,5 +1,6 @@
-# Git
+# Git & CI
 .git
+.github
 .gitignore
 .gitattributes
 
@@ -17,27 +18,26 @@ venv/
 env/
 ENV/
 
-# Local data & training artifacts (not needed at inference time)
+# Local data, notebooks & training artifacts (not needed at inference time)
 data/
 detect/
 pipeline/
+notebooks/
+runs/
 lightning_logs/
 outputs/results/
 outputs/logs/
 outputs/videos/
 outputs/gallery/
-outputs/checkpoints/checkpoint_epoch_*.pth
-outputs/checkpoints/best_model.ckpt
 
-# Unused / stray weights (keep best_model.pth & trained marine best.pt if present)
-runs/marine/v1/weights/epoch*.pt
-runs/marine/v1/weights/last.pt
-runs/marine/v1/weights/best.onnx
-runs/marine/v1/eval/
+# Large model weights — downloaded at startup via MODEL_URL / HF Hub cache to keep Docker image lean
+outputs/checkpoints/*.pth
+outputs/checkpoints/*.ckpt
+outputs/checkpoints/*.pt
+models/detection/*.onnx
+mobileclip_blt.ts
 static/best_model*
 *.pt
-!yoloe-11m-seg.pt
-!yoloe-11s-seg-pf.pt
 
 # IDE & OS
 .vscode/
