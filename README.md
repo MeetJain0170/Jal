@@ -4,9 +4,13 @@
 
 # JalDrishti | Underwater Vision & Maritime Intelligence
 
-**JalDrishti** is an end-to-end underwater computer vision platform that restores color-cast, turbid subsea imagery and extracts real-time maritime intelligence — combining **ResNet34 U-Net restoration**, **hybrid YOLOv8 marine & diver detection**, **MiDaS monocular depth estimation**, **Dark Channel Prior water-quality analytics**, and **calibrated threat scoring** behind a unified Flask API and oceanographic web console.
+**JalDrishti** is an end-to-end underwater computer vision platform that restores color-cast, turbid subsea imagery and video and extracts real-time maritime intelligence — combining **ResNet34 U-Net + Ancuti restoration**, **2-stage marine & diver detection (YOLOE + FathomNet WBF + DFN2B-CLIP/BioCLIP)**, **zero-flicker BoT-SORT + Bi-RNN video tracking**, **MiDaS 2x2 monocular depth topography**, **Dark Channel Prior water optics**, and **Maritime RAG / n8n alerting** behind a unified Flask + Gunicorn API and Consumer/Developer web console.
 
-> **1-Click Demo Built In**: Three curated underwater scenes (`Subsea Survey Divers`, `Reef Barracuda`, `Blue Grotto Cavern`) ship in `static/samples/` so visitors on your website or LinkedIn can test the entire pipeline instantly without uploading a file.
+> **1-Click Deep-Link Demos Built In**: Share direct links on LinkedIn or your portfolio that auto-run any sample immediately:
+> - `?sample=subsea_divers` — High green turbidity, diver & seabed survey grid
+> - `?sample=barracuda_reef` — Cyan color cast, marine predator identification
+> - `?sample=cavern_depth` — Strong monocular depth gradient
+> - `?video_sample=subsea_rov_demo` — Zero-flicker video restoration, tracking & dual MP4 export
 
 ---
 
@@ -92,9 +96,10 @@ Configure via `.env` (see [`.env.example`](.env.example)):
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `5500` (`7860` in Docker) | HTTP port (`$PORT` is respected automatically on HF Spaces, Render, Railway, Cloud Run) |
-| `JALDRISHTI_PROFILE` | `balanced` (`lite` in Docker) | `lite` (low-RAM cloud: single YOLO @ 640px, 960px enhance cap), `balanced` (Marine + Diver @ 960px), `full` (local GPU ensemble @ 1280px) |
+| `JALDRISHTI_PROFILE` | `balanced` (`cloud` in Docker) | `cloud` (free/low-RAM cloud: lazy load, YOLOE-11s, BioCLIP off, <=10s/720p video), `lite` (640px single YOLO), `balanced` (default local CPU), `full` (GPU ensemble @ 1280px) |
+| `LAZY_LOAD_MODELS` | `false` (`true` in `cloud`) | Defer U-Net/detector weight loading until first inference so container cold starts stay fast |
 | `MODEL_PATH` | `outputs/checkpoints/best_model.pth` | Path to trained U-Net checkpoint |
-| `MODEL_URL` | *(empty)* | Optional HTTPS URL (e.g. Hugging Face Hub / GitHub Release) to auto-download `best_model.pth` on first boot |
+| `MODEL_URL` | *(empty)* | HTTPS URL (e.g. `https://huggingface.co/datasets/Meet-Jain-0170/JalDrishti/resolve/main/best_model.pth`) to auto-download `best_model.pth` on first boot |
 | `ENABLE_MIDAS` | `true` | Toggle MiDaS neural depth (`false` uses instant heuristic depth for ultra-low RAM) |
 
 ---
@@ -103,19 +108,17 @@ Configure via `.env` (see [`.env.example`](.env.example)):
 
 Because JalDrishti runs PyTorch + YOLOv8 + OpenCV, **containerized hosts** (not 250 MB serverless lambdas) are the right fit:
 
-### 1. Hugging Face Spaces (Free 16 GB RAM CPU — Best for Portfolio Live Demos!)
-1. Create a new Space on [huggingface.co/new-space](https://huggingface.co/new-space) and select **Docker → Blank**.
-2. Push this repository to your Space (the `Dockerfile` already listens on `PORT=7860`, sets `JALDRISHTI_PROFILE=lite`, and supports non-root Space containers).
-3. Upload `best_model.pth` via Git LFS or set `MODEL_URL` in Space **Settings → Variables & Secrets**.
-4. Link your Space URL (`https://<user>-jaldrishti.hf.space`) on LinkedIn or embed it in your personal website via `<iframe>` or a direct "Launch Live Demo" button.
+### 1. Render (One-Click Blueprint via `render.yaml` — Recommended)
+1. Push this repo to GitHub (`https://github.com/MeetJain0170/Jal`).
+2. On [render.com](https://render.com), click **New → Blueprint**, connect your repo, and Render reads [`render.yaml`](render.yaml) automatically (`JALDRISHTI_PROFILE=cloud`, `LAZY_LOAD_MODELS=true`, and `MODEL_URL` pre-wired to your Hugging Face Dataset checkpoint).
+3. Optionally set `GEMINI_API_KEY` or `N8N_WEBHOOK_URL` in Render **Environment**.
 
-### 2. Render (One-Click Blueprint via `render.yaml`)
-1. Push this repo to GitHub.
-2. On [render.com](https://render.com), click **New → Blueprint**, connect your repo, and Render reads [`render.yaml`](render.yaml) automatically.
-3. Add `MODEL_URL` (pointing to your `best_model.pth` release asset) in Render environment variables.
+### 2. Railway / Fly.io / Google Cloud Run
+- Connect the GitHub repo directly; all three auto-detect the multi-stage [`Dockerfile`](Dockerfile), inject `$PORT`, and probe `/api/health`.
 
-### 3. Railway / Fly.io / Cloud Run
-- Connect the GitHub repo directly; all three auto-detect [`Dockerfile`](Dockerfile), inject `$PORT`, and probe `/api/health`.
+### 3. Hugging Face Model Hub & Spaces
+- Source code and model card are published at [huggingface.co/Meet-Jain-0170/JalDrishti](https://huggingface.co/Meet-Jain-0170/JalDrishti), with checkpoints hosted at [huggingface.co/datasets/Meet-Jain-0170/JalDrishti](https://huggingface.co/datasets/Meet-Jain-0170/JalDrishti).
+- If you upgrade to HF PRO, the same [`Dockerfile`](Dockerfile) runs directly as a Docker Space on `PORT=7860`.
 
 ---
 
