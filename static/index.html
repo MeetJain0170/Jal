@@ -18,7 +18,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261225c">
+  <link rel="stylesheet" href="/static/css/tokens.css?v=20261226a">
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261226a">
 </head>
 <body class="mode-consumer">
   <div class="backdrop-layer" aria-hidden="true"></div>
@@ -49,16 +50,13 @@
           <button type="button" class="seg-btn active" data-mode="consumer" title="Clean ocean viewer without internal model telemetry">Consumer</button>
           <button type="button" class="seg-btn" data-mode="developer" title="Full AI model metrics, RAG sources &amp; pipeline workbench">Developer</button>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm" id="btnToggleCreatures" title="Toggle animated marine life background" aria-pressed="true">
-          Marine BG: ON
-        </button>
-        <div class="nav-kpi">
-          <span class="nav-kpi-label">Processed</span>
-          <span class="nav-kpi-val" id="totalProcessed">0</span>
-        </div>
-        <div class="nav-kpi dev-only">
-          <span class="nav-kpi-label">Avg PSNR</span>
-          <span class="nav-kpi-val" id="avgPSNR">--</span>
+        <div class="topbar-utils">
+          <button type="button" class="btn btn-ghost btn-sm" id="btnToggleTheme" title="Switch between Abyss Dark and Daylight Field theme" aria-label="Toggle theme">
+            Daylight
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnToggleCreatures" title="Toggle animated marine life background" aria-pressed="true">
+            Marine BG: ON
+          </button>
         </div>
         <div class="status-chip" id="status" role="status">
           <span class="status-dot"></span>
@@ -482,6 +480,16 @@
               </div>
               <div class="module-list dev-only" id="agentRagRefs" style="margin-top:14px;margin-bottom:0;"></div>
             </div>
+
+            <!-- Developer-Mode Survey & SOP Q&A (Track 4 Hybrid RAG) -->
+            <div class="rag-ask-box dev-only" id="ragAskBox">
+              <div class="panel-title brief-subhead" style="margin-bottom:8px;">Ask Your Surveys &amp; Maritime SOPs</div>
+              <form class="rag-ask-form" id="ragAskForm">
+                <input type="text" id="ragAskInput" class="rag-ask-input" placeholder="e.g. How should divers respond to a reef shark in turbid water?" autocomplete="off">
+                <button type="submit" class="btn btn-primary btn-sm" id="btnRagAsk">Ask RAG</button>
+              </form>
+              <div class="rag-ask-answer" id="ragAskAnswer" style="display:none;"></div>
+            </div>
           </div>
         </article>
       </section>
@@ -767,7 +775,7 @@
 
     <footer class="site-footer">
       <span>JalDrishti · Underwater Computer Vision &amp; Maritime Intelligence</span>
-      <span>ResNet34 U-Net · Hybrid YOLOv8 · MiDaS · Dark Channel Prior</span>
+      <span>ResNet34 U-Net · YOLOE + CLIP · BoT-SORT · MiDaS · Maritime RAG</span>
     </footer>
   </div>
 
@@ -788,9 +796,9 @@
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
 
   <script type="module">
-    import { initAnimation } from '/static/js/animation.js?v=20261225c';
-    import { initUI } from '/static/js/ui.js?v=20261225f';
-    import { initVideoConsole } from '/static/js/video.js?v=20261225f';
+    import { initAnimation } from '/static/js/animation.js?v=20261226a';
+    import { initUI } from '/static/js/ui.js?v=20261226a';
+    import { initVideoConsole } from '/static/js/video.js?v=20261226a';
 
     document.addEventListener('DOMContentLoaded', () => {
       initAnimation();

@@ -105,6 +105,15 @@ export async function submitFeedback(payload) {
   return parseJSON(r);
 }
 
+export async function askRagSurvey(question) {
+  const r = await fetch(`${BASE}/api/rag/ask`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question }),
+  });
+  return parseJSON(r);
+}
+
 export async function fetchVideoSamples() {
   const r = await fetch(`${BASE}/api/video/samples`);
   return parseJSON(r);

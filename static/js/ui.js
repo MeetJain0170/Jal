@@ -14,7 +14,8 @@ import {
   generateAgentBrief,
   dispatchN8nWebhook,
   submitFeedback,
-} from './api.js?v=20261225f';
+  askRagSurvey,
+} from './api.js?v=20261226a';
 
 const $ = id => document.getElementById(id);
 const setText = (id, val) => { const el = $(id); if (el) el.textContent = val ?? '--'; };
@@ -51,6 +52,7 @@ function switchTab(tabName) {
   document.querySelectorAll('.tab-content').forEach(panel => {
     panel.classList.toggle('active', panel.id === `${tabName}-tab`);
   });
+  requestAnimationFrame(() => window._syncSegThumbs?.());
 }
 
 function initTabs() {
@@ -533,19 +535,39 @@ function applyDetect(data) {
           <div class="conf-track">
             <div class="conf-fill" style="width:${pct}%;background:${color};"></div>
           </div>`;
-        row.querySelector('.detect-flag-btn')?.addEventListener('click', async e => {
+        row.querySelector('.detect-flag-btn')?.addEventListener('click', e => {
           e.stopPropagation();
+          const existing = row.querySelector('.feedback-popover');
+          if (existing) { existing.remove(); return; }
           const predicted = String(d.display_class || d.class || 'unknown');
-          const corrected = window.prompt(`Correct label for "${predicted}" (saved to active-learning queue):`, '');
-          if (!corrected || !corrected.trim()) return;
-          const res = await submitFeedback({
-            filename: window._lastEnhanced?._originalFile?.name || 'frame.png',
-            predicted_label: predicted,
-            corrected_label: corrected.trim(),
-            confidence: d.confidence,
-            bbox: d.bbox || [],
+          const pop = document.createElement('form');
+          pop.className = 'feedback-popover';
+          pop.innerHTML = `
+            <input type="text" class="feedback-input" placeholder="Correct species for ${predicted.replace(/"/g, '&quot;')}…" aria-label="Corrected species label" required>
+            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+            <button type="button" class="btn btn-ghost btn-sm feedback-cancel">Cancel</button>`;
+          const input = pop.querySelector('.feedback-input');
+          pop.querySelector('.feedback-cancel')?.addEventListener('click', ev => {
+            ev.stopPropagation();
+            pop.remove();
           });
-          toast(res?.success ? `Saved correction: ${predicted} -> ${corrected.trim()}` : 'Could not save feedback', res?.success ? 'ok' : 'error');
+          pop.addEventListener('submit', async ev => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const corrected = (input?.value || '').trim();
+            if (!corrected) return;
+            const res = await submitFeedback({
+              filename: window._lastEnhanced?._originalFile?.name || 'frame.png',
+              predicted_label: predicted,
+              corrected_label: corrected,
+              confidence: d.confidence,
+              bbox: d.bbox || [],
+            });
+            pop.remove();
+            toast(res?.success ? `Saved correction: ${predicted} -> ${corrected}` : 'Could not save feedback', res?.success ? 'ok' : 'error');
+          });
+          row.appendChild(pop);
+          input?.focus();
         });
         row.addEventListener('mouseenter', () => setHoveredDetection(idx));
         row.addEventListener('mouseleave', () => setHoveredDetection(-1));
@@ -1497,6 +1519,7 @@ function applyViewMode(mode) {
     const eng = (m === 'developer' && window._lastDetect.detector_engine) ? ` · ${window._lastDetect.detector_engine}` : '';
     setText('detectCountTag', `${cnt} ${cnt === 1 ? 'target' : 'targets'}${eng}`);
   }
+  requestAnimationFrame(() => window._syncSegThumbs?.());
 }
 
 function initViewMode(params) {
@@ -1525,10 +1548,91 @@ function initSpotlightTracking() {
   }, { passive: true });
 }
 
+function initThemeToggle() {
+  const btn = $('btnToggleTheme');
+  const apply = theme => {
+    const t = theme === 'daylight' ? 'daylight' : 'abyss';
+    document.documentElement.setAttribute('data-theme', t);
+    try { localStorage.setItem('jal_theme', t); } catch (_) {}
+    if (btn) {
+      btn.textContent = t === 'daylight' ? 'Abyss Dark' : 'Daylight';
+      btn.setAttribute('aria-pressed', String(t === 'daylight'));
+    }
+  };
+  let saved = 'abyss';
+  try { saved = localStorage.getItem('jal_theme') || 'abyss'; } catch (_) {}
+  apply(saved);
+  btn?.addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme');
+    apply(cur === 'daylight' ? 'abyss' : 'daylight');
+  });
+}
+
+function positionSegThumb(container) {
+  if (!container) return;
+  const active = container.querySelector('.tab-btn.active, .seg-btn.active');
+  let thumb = container.querySelector(':scope > .seg-thumb');
+  if (!active || active.offsetParent === null) {
+    if (thumb) thumb.style.opacity = '0';
+    return;
+  }
+  if (!thumb) {
+    thumb = document.createElement('span');
+    thumb.className = 'seg-thumb';
+    thumb.setAttribute('aria-hidden', 'true');
+    container.prepend(thumb);
+    container.classList.add('has-thumb');
+  }
+  const cRect = container.getBoundingClientRect();
+  const aRect = active.getBoundingClientRect();
+  if (aRect.width <= 0) return;
+  thumb.style.opacity = '1';
+  thumb.style.width = `${aRect.width}px`;
+  thumb.style.transform = `translate3d(${aRect.left - cRect.left}px, 0, 0)`;
+}
+
+function initSlidingThumbs() {
+  const groups = () => Array.from(document.querySelectorAll('.nav-tabs, .seg-group'));
+  const syncAll = () => groups().forEach(positionSegThumb);
+  groups().forEach(g => {
+    g.style.position = 'relative';
+    g.addEventListener('click', () => requestAnimationFrame(() => positionSegThumb(g)));
+  });
+  window.addEventListener('resize', () => requestAnimationFrame(syncAll), { passive: true });
+  requestAnimationFrame(syncAll);
+  window._syncSegThumbs = syncAll;
+}
+
+function initRagSurveyQA() {
+  const form = $('ragAskForm');
+  const input = $('ragAskInput');
+  const out = $('ragAskAnswer');
+  if (!form || !input || !out) return;
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const q = input.value.trim();
+    if (!q) return;
+    out.style.display = 'block';
+    out.textContent = 'Querying Maritime SOPs & survey history…';
+    try {
+      const res = await askRagSurvey(q);
+      if (!res?.success) throw new Error(res?.error || 'Query failed');
+      const srcHtml = (res.sources || [])
+        .map(s => `<span class="module-pill ok">${String(s.title || s.id).replace(/</g, '&lt;')}</span>`)
+        .join('');
+      out.innerHTML = `<div>${String(res.answer || '').replace(/</g, '&lt;')}</div>${srcHtml ? `<div class="rag-ask-sources">${srcHtml}</div>` : ''}`;
+    } catch (_) {
+      out.textContent = 'Could not reach /api/rag/ask.';
+    }
+  });
+}
+
 export function initUI() {
   window.cancelActiveImageRun = cancelActiveImageRun;
   window.updateMobileDock = updateMobileDock;
+  initThemeToggle();
   initTabs();
+  initRagSurveyQA();
   const params = new URLSearchParams(window.location.search);
   initViewMode(params);
   const tabParam = params.get('tab');
@@ -1538,6 +1642,7 @@ export function initUI() {
     }
   }
   initComparisonStage();
+  initSlidingThumbs();
   initDetectionCanvasInteraction();
   initMobileCollapsibles();
   initSpotlightTracking();

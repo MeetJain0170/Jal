@@ -1,6 +1,6 @@
 /* ═══════════════════════════════════════════════════════════════════════════
-   JalDrishti | Oceanographic Vision Console Design System
-   Guided by DESIGN.md (pbakaus/impeccable + Leonxlnx/taste-skill)
+   JalDrishti | Oceanographic Vision Console Stylesheet
+   Tokens live in static/css/tokens.css (Figma SDS Primitive -> Semantic OKLCH)
    Dials: DESIGN_VARIANCE=7 · MOTION_INTENSITY=4 · VISUAL_DENSITY=5
    ═══════════════════════════════════════════════════════════════════════════ */
 
@@ -8,66 +8,6 @@
   box-sizing: border-box;
   margin: 0;
   padding: 0;
-}
-
-:root {
-  /* 60-30-10 Split-Complementary Deep Ocean HSL System (nikacodes + impeccable) */
-  --hue-ocean:     207;
-  --hue-teal:      173;
-  --hue-coral:     22;
-
-  /* 60% Dominant Substrate & Stepped Ocean-Slate Surfaces */
-  --bg-canvas:     hsl(var(--hue-ocean), 54%, 5%);
-  --bg-surface:    hsl(var(--hue-ocean), 50%, 9%);
-  --bg-elevated:   hsl(var(--hue-ocean), 48%, 13%);
-  --bg-well:       hsl(var(--hue-ocean), 52%, 7%);
-
-  /* 30% Structural Borders & Dividers */
-  --border-subtle: hsla(204, 48%, 78%, 0.12);
-  --border-strong: hsla(204, 48%, 78%, 0.24);
-  --border-accent: hsla(var(--hue-teal), 66%, 50%, 0.42);
-  --border-warm:   hsla(var(--hue-coral), 86%, 60%, 0.45);
-
-  /* 10% Split-Complementary Accents (~7% Bioluminescent Teal + ~3% Reef Coral-Amber) */
-  --accent:        hsl(var(--hue-teal), 66%, 50%);
-  --accent-hover:  hsl(var(--hue-teal), 72%, 62%);
-  --accent-soft:   hsla(var(--hue-teal), 66%, 50%, 0.13);
-  --accent-ink:    hsl(var(--hue-teal), 78%, 7%);
-
-  --accent-warm:       hsl(var(--hue-coral), 86%, 60%);
-  --accent-warm-hover: hsl(var(--hue-coral), 90%, 68%);
-  --accent-warm-soft:  hsla(var(--hue-coral), 86%, 60%, 0.14);
-  --accent-warm-ink:   hsl(var(--hue-coral), 80%, 7%);
-
-  /* Semantic Status (always paired with explicit text labels for WCAG accessibility) */
-  --ok:            hsl(158, 64%, 52%);
-  --ok-soft:       hsla(158, 64%, 52%, 0.13);
-  --warn:          hsl(43, 96%, 56%);
-  --warn-soft:     hsla(43, 96%, 56%, 0.13);
-  --danger:        hsl(0, 91%, 71%);
-  --danger-soft:   hsla(0, 91%, 71%, 0.13);
-  --channel-r:     #f87171;
-  --channel-g:     #34d399;
-  --channel-b:     #60a5fa;
-
-  /* Accessible Ink Hierarchy (all >= 4.5:1 contrast on --bg-surface) */
-  --ink-1:         hsl(201, 45%, 96%);
-  --ink-2:         hsl(204, 32%, 74%);
-  --ink-3:         hsl(204, 26%, 60%);
-
-  /* Typography */
-  --font-display:  'Space Grotesk', system-ui, -apple-system, sans-serif;
-  --font-body:     'IBM Plex Sans', system-ui, -apple-system, sans-serif;
-  --font-mono:     'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
-
-  /* Radii & Motion */
-  --r-sm:          8px;
-  --r-md:          12px;
-  --r-lg:          16px;
-  --ease:          cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-spring:   cubic-bezier(0.22, 1, 0.36, 1);
-  --t-fast:        180ms;
-  --t-med:         320ms;
 }
 
 html {
@@ -85,19 +25,17 @@ body {
   overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  transition: background-color var(--t-med) var(--ease), color var(--t-med) var(--ease);
 }
 
-/* Subtle bathymetric background layer (60% Abyssal Ocean + faint split-complement warmth) */
+/* Subtle bathymetric background layer (60% Abyssal Ocean or Daylight Paper) */
 .backdrop-layer {
   position: fixed;
   inset: 0;
   z-index: -2;
   pointer-events: none;
-  background:
-    radial-gradient(ellipse 85% 48% at 15% -8%, hsla(var(--hue-teal), 66%, 50%, 0.09), transparent 60%),
-    radial-gradient(ellipse 65% 40% at 88% -6%, hsla(var(--hue-coral), 84%, 56%, 0.06), transparent 55%),
-    radial-gradient(ellipse 70% 45% at 85% 15%, hsla(203, 78%, 24%, 0.16), transparent 55%),
-    linear-gradient(180deg, hsl(209, 54%, 7%) 0%, hsl(207, 54%, 5%) 52%, hsl(212, 58%, 4%) 100%);
+  background: var(--jd-backdrop);
+  transition: background var(--t-stage) var(--ease);
 }
 
 #bathymetry-canvas {
@@ -105,7 +43,12 @@ body {
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  opacity: 0.78;
+  opacity: 0.72;
+  transition: opacity var(--t-stage) var(--ease);
+}
+
+[data-theme="daylight"] #bathymetry-canvas {
+  opacity: 0.14;
 }
 
 /* Focus visibility */
@@ -190,8 +133,9 @@ body {
   margin-top: 2px;
 }
 
-/* Primary Navigation Tabs inside Topbar */
+/* Primary Navigation Tabs inside Topbar (with sliding thumb indicator) */
 .nav-tabs {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -199,6 +143,39 @@ body {
   background: var(--bg-well);
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
+}
+
+.topbar-utils {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.seg-thumb {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  height: calc(100% - 8px);
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 2px 10px oklch(0% 0 0 / 0.18), inset 0 1px 0 var(--jd-specular);
+  pointer-events: none;
+  z-index: 0;
+  transition: transform 220ms var(--ease-spring), width 220ms var(--ease-spring), opacity 160ms var(--ease);
+}
+
+.nav-tabs .tab-btn,
+.seg-group .seg-btn {
+  position: relative;
+  z-index: 1;
+}
+
+.nav-tabs.has-thumb .tab-btn.active,
+.seg-group.has-thumb .seg-btn.active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .tab-btn {
@@ -323,8 +300,9 @@ body.mode-developer .consumer-only {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-lg);
+  box-shadow: inset 0 1px 0 var(--jd-specular);
   overflow: hidden;
-  transition: border-color var(--t-fast) var(--ease-spring), box-shadow var(--t-med) var(--ease);
+  transition: border-color var(--t-fast) var(--ease-spring), box-shadow var(--t-med) var(--ease), background-color var(--t-med) var(--ease);
 }
 
 .tab-content {
@@ -366,7 +344,7 @@ body.mode-developer .consumer-only {
   gap: 12px;
   padding: 14px 20px;
   border-bottom: 1px solid var(--border-subtle);
-  background: rgba(16, 32, 48, 0.35);
+  background: var(--jd-header-tint);
 }
 
 .panel-title {
@@ -479,21 +457,110 @@ body.mode-developer .consumer-only {
   font-weight: 500;
 }
 
-/* Upload + Sample column */
+/* Upload + Sample column (flattened single surface — zero double card borders) */
 .intake-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-lg);
+  box-shadow: inset 0 1px 0 var(--jd-specular);
   overflow: hidden;
   min-width: 0;
 }
 
 .dropzone {
-  padding: 28px 24px;
+  padding: 28px 24px 24px;
   text-align: center;
   border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
   transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
   position: relative;
+}
+
+/* Shimmer skeleton feel for pending analysis modules */
+.module-pending {
+  background: linear-gradient(110deg, var(--jd-shimmer-a) 8%, var(--jd-shimmer-b) 18%, var(--jd-shimmer-a) 33%);
+  background-size: 200% 100%;
+  animation: jd-shimmer 1.8s linear infinite;
+}
+
+@keyframes jd-shimmer {
+  to { background-position-x: -200%; }
+}
+
+/* Inline active-learning feedback popover & subtle hover flag trigger */
+.detect-row .detect-flag-btn {
+  opacity: 0.45;
+  transition: opacity var(--t-micro) var(--ease), color var(--t-micro) var(--ease);
+}
+.detect-row:hover .detect-flag-btn,
+.detect-row:focus-within .detect-flag-btn {
+  opacity: 1;
+}
+
+.feedback-popover {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  animation: fade-up 160ms var(--ease-spring) both;
+}
+
+.feedback-input,
+.rag-ask-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-well);
+  color: var(--ink-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  padding: 6px 10px;
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  transition: border-color var(--t-micro) var(--ease);
+}
+
+.feedback-input:focus,
+.rag-ask-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* Developer-Mode Survey & SOP Q&A (Track 4 Hybrid RAG) */
+.rag-ask-box {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.rag-ask-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rag-ask-answer {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: var(--ink-1);
+}
+
+.rag-ask-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .module-pending { animation: none; }
+  .seg-thumb { transition: none; }
 }
 
 .dropzone.dragging {
