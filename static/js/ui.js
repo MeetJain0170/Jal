@@ -1014,10 +1014,12 @@ async function initSamples() {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'sample-card is-video';
+      const posterAttr = vSample.poster ? ` poster="${vSample.poster}"` : '';
+      const durBadge = vSample.duration_label || 'VIDEO · 9S';
       btn.innerHTML = `
         <div class="sample-thumb-wrap">
-          <img class="sample-thumb" src="/static/samples/subsea_divers.jpg" alt="${vSample.title}" loading="lazy">
-          <span class="media-type-badge">VIDEO · 5S</span>
+          <video class="sample-thumb" src="${vSample.url}"${posterAttr} autoplay loop muted playsinline preload="metadata" aria-label="${vSample.title}"></video>
+          <span class="media-type-badge">${durBadge}</span>
         </div>
         <div class="sample-meta">
           <div class="sample-name">${vSample.title}</div>

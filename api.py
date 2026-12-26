@@ -1245,10 +1245,12 @@ def list_video_samples():
     if demo_path and os.path.exists(demo_path):
         items.append({
             "id": "subsea_rov_demo",
-            "title": "Subsea ROV Survey + Reef Patrol",
-            "subtitle": "5.0s 20 FPS | ROV sway, scene cut, marine snow & dual-shot tracking",
-            "tag": "1-Click ROV Demo",
+            "title": "Reef Fish School (Live Video)",
+            "subtitle": "8.6s 30 FPS | Real underwater reef clip with persistent multi-fish tracking",
+            "tag": "1-Click Video Demo",
+            "duration_label": "VIDEO · 9S",
             "url": "/static/samples/subsea_rov_demo.mp4",
+            "poster": "/static/samples/subsea_rov_demo_poster.jpg",
             "filename": "subsea_rov_demo.mp4",
         })
     return jsonify({"success": True, "samples": items})
