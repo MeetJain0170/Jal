@@ -41,16 +41,20 @@ HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = _env_int("PORT", 5500)
 
 # Deployment resource profile:
-#   "lite"     -> Low-RAM cloud (Render/Railway/HF CPU): single YOLO + 640px + 960px max enhance
+#   "cloud"    -> Free/low-RAM cloud (Render/Railway/Fly): lazy load, YOLOE-11s, BioCLIP off, <=10s/720p video
+#   "lite"     -> Low-RAM server: single YOLO + 640px + 960px max enhance
 #   "balanced" -> Mid-tier server: marine + diver YOLO @ 960px
 #   "full"     -> Local GPU / high-RAM workstation: full multi-model ensemble @ 1280px
 RUNTIME_PROFILE = os.environ.get("JALDRISHTI_PROFILE", "balanced").strip().lower()
-if RUNTIME_PROFILE not in {"lite", "balanced", "full"}:
+if RUNTIME_PROFILE not in {"cloud", "lite", "balanced", "full"}:
     RUNTIME_PROFILE = "balanced"
+
+_IS_LOW_MEM = RUNTIME_PROFILE in {"cloud", "lite"}
+LAZY_LOAD_MODELS = _env_bool("LAZY_LOAD_MODELS", RUNTIME_PROFILE == "cloud")
 
 MAX_ENHANCE_SIDE = _env_int(
     "MAX_ENHANCE_SIDE",
-    960 if RUNTIME_PROFILE == "lite" else 1280,
+    960 if _IS_LOW_MEM else 1280,
 )
 # Depth estimation (set false to force ultra-fast heuristic depth on low-RAM hosts)
 ENABLE_MIDAS = _env_bool("ENABLE_MIDAS", True)
@@ -59,32 +63,35 @@ ENABLE_MIDAS = _env_bool("ENABLE_MIDAS", True)
 ENABLE_YOLOE_SEGMENTER = _env_bool("ENABLE_YOLOE_SEGMENTER", True)
 YOLOE_WEIGHTS = os.environ.get(
     "YOLOE_WEIGHTS",
-    "yoloe-11s-seg.pt" if RUNTIME_PROFILE == "lite" else "yoloe-11m-seg.pt",
+    "yoloe-11s-seg.pt" if _IS_LOW_MEM else "yoloe-11m-seg.pt",
 )
 YOLOE_CONF_THRESH = float(os.environ.get("YOLOE_CONF_THRESH", "0.18"))
 YOLOE_IMG_SIZE = _env_int("YOLOE_IMG_SIZE", 640)
 
 # Prompt-Free YOLOE safety net (4,585 built-in classes — catches close-ups like Sea Lion)
-ENABLE_YOLOE_PROMPT_FREE = _env_bool("ENABLE_YOLOE_PROMPT_FREE", True)
+ENABLE_YOLOE_PROMPT_FREE = _env_bool("ENABLE_YOLOE_PROMPT_FREE", RUNTIME_PROFILE != "cloud")
 YOLOE_PF_WEIGHTS = os.environ.get("YOLOE_PF_WEIGHTS", "yoloe-11s-seg-pf.pt")
 YOLOE_PF_CONF_THRESH = float(os.environ.get("YOLOE_PF_CONF_THRESH", "0.16"))
 
 # Stage 2 Specialist Crop Classifier: DFN2B-CLIP (Domain & Distractor Gate) + BioCLIP (Species ID)
-ENABLE_SPECIES_CLASSIFIER = _env_bool("ENABLE_SPECIES_CLASSIFIER", True)
+ENABLE_SPECIES_CLASSIFIER = _env_bool("ENABLE_SPECIES_CLASSIFIER", RUNTIME_PROFILE != "cloud")
 SIGLIP2_MODEL_ID = os.environ.get("SIGLIP2_MODEL_ID", "hf-hub:apple/DFN2B-CLIP-ViT-B-16")
 BIOCLIP_MODEL_ID = os.environ.get("BIOCLIP_MODEL_ID", "hf-hub:imageomics/bioclip")
-ENABLE_BIOCLIP = _env_bool("ENABLE_BIOCLIP", RUNTIME_PROFILE != "lite")
+ENABLE_BIOCLIP = _env_bool("ENABLE_BIOCLIP", not _IS_LOW_MEM)
 
 # Optional MBARI FathomNet/megalodon-2024-yolov11 universal marine proposer
 # "auto" activates automatically in balanced/full profiles whenever weights exist locally.
-ENABLE_FATHOMNET_PROPOSER = os.environ.get("ENABLE_FATHOMNET_PROPOSER", "auto").strip().lower()
+ENABLE_FATHOMNET_PROPOSER = os.environ.get(
+    "ENABLE_FATHOMNET_PROPOSER",
+    "false" if _IS_LOW_MEM else "auto",
+).strip().lower()
 FATHOMNET_REPO_ID = os.environ.get("FATHOMNET_REPO_ID", "FathomNet/megalodon-2024-yolov11")
 FATHOMNET_WEIGHTS_FILE = os.environ.get("FATHOMNET_WEIGHTS_FILE", "mbari-megalodon-yolo11x.pt")
 FATHOMNET_WEIGHTS_PATH = os.environ.get("FATHOMNET_WEIGHTS_PATH", "").strip()
 
 # Optional fine-tuned YOLO11-Seg / CLIP Probe checkpoints defined after CHECKPOINT_DIR below
 
-ENABLE_SAM_SEGMENTATION = _env_bool("ENABLE_SAM_SEGMENTATION", RUNTIME_PROFILE != "lite")
+ENABLE_SAM_SEGMENTATION = _env_bool("ENABLE_SAM_SEGMENTATION", not _IS_LOW_MEM)
 FASTSAM_WEIGHTS = os.environ.get("FASTSAM_WEIGHTS", "FastSAM-s.pt")
 N8N_WEBHOOK_URL = os.environ.get("N8N_WEBHOOK_URL", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -110,9 +117,11 @@ for _d in [OUTPUT_DIR, CHECKPOINT_DIR, RESULTS_DIR, LOGS_DIR, GALLERY_DIR]:
 CUSTOM_UNDERWATER_YOLO = os.environ.get(
     "CUSTOM_UNDERWATER_YOLO", os.path.join(CHECKPOINT_DIR, "underwater_yolo.pt")
 )
+UNDERWATER_YOLO_URL = os.environ.get("UNDERWATER_YOLO_URL", "").strip()
 CLIP_PROBE_PATH = os.environ.get(
     "CLIP_PROBE_PATH", os.path.join(CHECKPOINT_DIR, "clip_probe.pt")
 )
+CLIP_PROBE_URL = os.environ.get("CLIP_PROBE_URL", "").strip()
 
 # ── Model architecture ───────────────────────────────────────────────────────
 IMAGE_HEIGHT       = 256
@@ -204,7 +213,7 @@ YOLO_CONF_THRESH = 0.08 if _USING_TRAINED_WEIGHTS else 0.12
 YOLO_IOU_THRESH  = 0.45
 YOLO_IMG_SIZE    = _env_int(
     "YOLO_IMG_SIZE",
-    640 if RUNTIME_PROFILE == "lite" else 1280,
+    640 if _IS_LOW_MEM else 1280,
 )
 YOLO_TTA         = False
 YOLO_MULTI_SCALE = False
@@ -212,10 +221,10 @@ YOLO_MULTI_SCALE = False
 # ── Diver detection (pretrained, COCO person → Diver) ─────────────────────────
 # Your custom-trained marine model does not include a "diver" class. To keep
 # diver detection, we run a pretrained model alongside the marine model and merge.
-ENABLE_DIVER_DETECTOR = _env_bool("ENABLE_DIVER_DETECTOR", RUNTIME_PROFILE != "lite")
+ENABLE_DIVER_DETECTOR = _env_bool("ENABLE_DIVER_DETECTOR", not _IS_LOW_MEM)
 DIVER_WEIGHTS         = os.environ.get(
     "DIVER_WEIGHTS",
-    "yolov8n.pt" if RUNTIME_PROFILE == "lite" else ("yolov8x.pt" if os.path.exists(os.path.join(BASE_DIR, "yolov8x.pt")) else "yolov8s.pt"),
+    "yolov8n.pt" if _IS_LOW_MEM else ("yolov8x.pt" if os.path.exists(os.path.join(BASE_DIR, "yolov8x.pt")) else "yolov8s.pt"),
 )
 DIVER_CONF_THRESH     = 0.18
 DIVER_IOU_THRESH      = 0.45
@@ -239,7 +248,7 @@ FISH_IMG_SIZE          = _env_int("FISH_IMG_SIZE", YOLO_IMG_SIZE)
 # Hard minimum confidence filter applied before final response.
 DETECTION_MIN_CONFIDENCE = 0.12
 STRICT_MARINE_LABELS_ONLY = _env_bool("STRICT_MARINE_LABELS_ONLY", False)
-ENABLE_WORLD_MARINE_AUGMENT = _env_bool("ENABLE_WORLD_MARINE_AUGMENT", RUNTIME_PROFILE != "lite")
+ENABLE_WORLD_MARINE_AUGMENT = _env_bool("ENABLE_WORLD_MARINE_AUGMENT", not _IS_LOW_MEM)
 ENABLE_STRUCTURE_RESCUE = False
 # Runtime behavior mode for /api/detect:
 # - marine_clean: strict diver/fish/shark outputs, low noise
@@ -265,13 +274,13 @@ MIDAS_MODEL_TYPE = "MiDaS_small"
 TURBIDITY_DARK_PATCH_PCT = 0.001
 
 # ── Video processing (v7 Temporal Enhancement + BoT-SORT GMC + Bi-RNN) ───────
-VIDEO_MAX_FRAMES  = _env_int("VIDEO_MAX_FRAMES", 360)
+VIDEO_MAX_FRAMES  = _env_int("VIDEO_MAX_FRAMES", 240 if RUNTIME_PROFILE == "cloud" else 360)
 VIDEO_FPS_DEFAULT = 24
 VIDEO_MAX_SIDE    = _env_int("VIDEO_MAX_SIDE", 720 if RUNTIME_PROFILE != "full" else 960)
 VIDEO_DETECT_IMGSZ = _env_int("VIDEO_DETECT_IMGSZ", 480 if RUNTIME_PROFILE != "full" else 640)
 VIDEO_DEFAULT_STRIDE = _env_int(
     "VIDEO_DEFAULT_STRIDE",
-    1 if torch.cuda.is_available() else (3 if RUNTIME_PROFILE == "lite" else 2),
+    1 if torch.cuda.is_available() else (3 if _IS_LOW_MEM else 2),
 )
 ENABLE_VIDEO_OPTICAL_FLOW = _env_bool("ENABLE_VIDEO_OPTICAL_FLOW", True)
 VIDEO_OUTPUT_DIR  = os.path.join(OUTPUT_DIR, 'videos')

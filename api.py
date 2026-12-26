@@ -1323,11 +1323,12 @@ def health():
 def status():
     """
     Lightweight status probe.
-    Pass ?probe=1 to eagerly verify YOLO & MiDaS weights on demand;
+    Pass ?probe=1 to eagerly verify U-Net, YOLO & MiDaS weights on demand;
     default returns fast availability status so page loads & healthchecks stay instant.
     """
     probe = request.args.get("probe", "0").strip().lower() in {"1", "true", "yes"}
-    model = _load_model()
+    lazy = getattr(config, "LAZY_LOAD_MODELS", False)
+    model = _load_model() if (probe or not lazy) else _MODEL
 
     if probe:
         yolo_ok = _load_detector(profile=getattr(config, "DETECTION_PROFILE", "full")) is not None
@@ -1343,6 +1344,7 @@ def status():
 
     return jsonify({
         "model_loaded": model is not None,
+        "lazy_load": lazy,
         "device": str(config.DEVICE),
         "parameters": count_parameters(model) if model else None,
         "modules": {
@@ -1364,6 +1366,7 @@ if __name__ == "__main__":
     host = getattr(config, "HOST", "0.0.0.0")
     port = getattr(config, "PORT", 5500)
     print(f"\nJalDrishti Maritime Vision API running at http://localhost:{port} (profile={config.RUNTIME_PROFILE}, device={config.DEVICE})\n")
-    _load_model()  # Pre-load U-Net enhancement model
+    if not getattr(config, "LAZY_LOAD_MODELS", False):
+        _load_model()  # Pre-load U-Net enhancement model
     app.run(host=host, port=port, debug=False, threaded=True)
 

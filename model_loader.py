@@ -28,22 +28,48 @@ def get_checkpoint_path() -> str:
     return path_pth
 
 
-def _maybe_download_checkpoint(target_path: str) -> bool:
-    """Optionally download model weights from MODEL_URL for cloud deployments."""
-    url = os.environ.get("MODEL_URL", "").strip()
+def ensure_checkpoint(target_path: str, url: str, label: str = "checkpoint") -> bool:
+    """Download a model checkpoint atomically from an HTTPS URL if missing."""
+    url = (url or "").strip()
     if not url:
         return False
+    if os.path.exists(target_path):
+        return True
     try:
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
         tmp_path = target_path + ".downloading"
-        logger.info("Downloading U-Net checkpoint from MODEL_URL -> %s", target_path)
-        urllib.request.urlretrieve(url, tmp_path)
+        headers = {"User-Agent": "JalDrishti/1.0"}
+        hf_token = os.environ.get("HF_TOKEN", "").strip()
+        if hf_token and "huggingface.co" in url:
+            headers["Authorization"] = f"Bearer {hf_token}"
+        logger.info("Downloading %s from %s -> %s", label, url, target_path)
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=180) as resp, open(tmp_path, "wb") as out:
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
         os.replace(tmp_path, target_path)
-        logger.info("Checkpoint downloaded successfully.")
+        logger.info("%s downloaded successfully.", label)
         return True
     except Exception as exc:
-        logger.warning("Failed to download checkpoint from MODEL_URL: %s", exc)
+        logger.warning("Failed to download %s from %s: %s", label, url, exc)
+        try:
+            if os.path.exists(target_path + ".downloading"):
+                os.remove(target_path + ".downloading")
+        except OSError:
+            pass
         return False
+
+
+def _maybe_download_checkpoint(target_path: str) -> bool:
+    """Optionally download model weights from MODEL_URL for cloud deployments."""
+    return ensure_checkpoint(
+        target_path,
+        os.environ.get("MODEL_URL", "").strip(),
+        label="U-Net checkpoint",
+    )
 
 
 def load_model() -> Optional[UNet]:
