@@ -2,7 +2,7 @@ services:
   - type: web
     name: jaldrishti-maritime-vision
     runtime: docker
-    plan: standard
+    plan: free
     dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
     envVars:
@@ -13,7 +13,7 @@ services:
       - key: LAZY_LOAD_MODELS
         value: "true"
       - key: ENABLE_MIDAS
-        value: "true"
+        value: "false"
       - key: MODEL_URL
         value: https://huggingface.co/datasets/Meet-Jain-0170/JalDrishti/resolve/main/best_model.pth
       - key: GEMINI_API_KEY
