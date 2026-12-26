@@ -66,14 +66,15 @@
   --hue-teal:  173;
   --hue-coral: 22;
 
-  /* 60% Dominant Floor & 30% Stepped Elevation Surfaces (+4.5% L per tier) */
+  /* 60% Dominant Floor & 30% Frosted Stepped Elevation Surfaces (TradeAI + Abyssal Glass) */
   --jd-bg-canvas:   var(--jd-p-ocean-950);
-  --jd-bg-well:     var(--jd-p-ocean-925);
-  --jd-bg-surface:  var(--jd-p-ocean-900);
-  --jd-bg-raised:   var(--jd-p-ocean-850);
-  --jd-bg-overlay:  var(--jd-p-ocean-800);
-  --jd-header-tint: oklch(21% 0.022 225 / 0.55);
-  --jd-specular:    oklch(92% 0.015 210 / 0.08);
+  --jd-bg-well:     oklch(15.5% 0.020 225 / 0.72);
+  --jd-bg-surface:  oklch(17.5% 0.022 225 / 0.80);
+  --jd-bg-sidebar:  oklch(15% 0.022 225 / 0.86);
+  --jd-bg-raised:   oklch(22.5% 0.024 225 / 0.90);
+  --jd-bg-overlay:  oklch(27% 0.024 225 / 0.95);
+  --jd-header-tint: oklch(20% 0.022 225 / 0.52);
+  --jd-specular:    oklch(92% 0.015 210 / 0.10);
 
   /* Borders */
   --jd-border-subtle: oklch(78% 0.025 220 / 0.11);
@@ -150,12 +151,13 @@
 
   /* 60% Sunlit Light-Blue Water Floor & 30% Translucent Sea-Glass Surfaces */
   --jd-bg-canvas:   oklch(89% 0.052 214);
-  --jd-bg-well:     oklch(84.5% 0.054 216 / 0.72);
-  --jd-bg-surface:  oklch(96% 0.022 213 / 0.86);
-  --jd-bg-raised:   oklch(98.5% 0.012 212 / 0.94);
+  --jd-bg-well:     oklch(85% 0.050 215 / 0.65);
+  --jd-bg-surface:  oklch(96% 0.020 213 / 0.78);
+  --jd-bg-sidebar:  oklch(94% 0.028 214 / 0.84);
+  --jd-bg-raised:   oklch(98.5% 0.012 212 / 0.90);
   --jd-bg-overlay:  oklch(92% 0.036 214 / 0.96);
-  --jd-header-tint: oklch(91% 0.038 214 / 0.80);
-  --jd-specular:    oklch(100% 0 0 / 0.65);
+  --jd-header-tint: oklch(91% 0.038 214 / 0.72);
+  --jd-specular:    oklch(100% 0 0 / 0.70);
 
   --jd-border-subtle: oklch(34% 0.060 225 / 0.14);
   --jd-border-strong: oklch(30% 0.065 226 / 0.26);
