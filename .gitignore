@@ -21,6 +21,8 @@ outputs/logs/
 outputs/results/
 outputs/videos/
 outputs/gallery/
+outputs/incidents/
+outputs/*.db
 outputs/checkpoints/checkpoint_epoch_*.pth
 outputs/checkpoints/best_model.ckpt
 static/best_model*
