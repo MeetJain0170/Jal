@@ -154,6 +154,54 @@ export function initAnimation() {
     ],
   };
 
+  /* ── Deeper Sunlit-Shallows Palettes for Light-Blue Daylight Mode ── */
+  const DAYLIGHT_PALETTES = {
+    fish: [
+      { body: '#e04f26', fin: '#f97316', belly: '#fed7aa', stripe: 'rgba(12,24,42,0.34)' },  // Coral Tang
+      { body: '#0d8a80', fin: '#14b8a6', belly: '#99f6e4', stripe: 'rgba(8,36,48,0.30)' },   // Lagoon Chromis
+      { body: '#0369a1', fin: '#f59e0b', belly: '#7dd3fc', stripe: 'rgba(10,20,48,0.36)' },  // Royal Blue Tang
+      { body: '#d97706', fin: '#fbbf24', belly: '#fef08a', stripe: 'rgba(42,24,8,0.34)' },   // Golden Butterflyfish
+      { body: '#db2777', fin: '#f472b6', belly: '#fbcfe8', stripe: 'rgba(40,12,26,0.30)' },  // Rose Reef Anthias
+      { body: '#059669', fin: '#10b981', belly: '#a7f3d0', stripe: 'rgba(8,40,30,0.30)' },   // Emerald Wrasse
+    ],
+    jellyfish: [
+      { body: '#0e7490', fin: '#06b6d4', belly: '#cffafe', glow: 'rgba(14,116,144,0.22)' },
+      { body: '#1d4ed8', fin: '#3b82f6', belly: '#dbeafe', glow: 'rgba(29,78,216,0.20)' },
+      { body: '#6d28d9', fin: '#8b5cf6', belly: '#ede9fe', glow: 'rgba(109,40,217,0.22)' },
+      { body: '#be185d', fin: '#ec4899', belly: '#fce7f3', glow: 'rgba(190,24,93,0.20)' },
+    ],
+    manta: [
+      { body: '#0c4a6e', fin: '#0284c7', belly: '#bae6fd' },
+      { body: '#115e59', fin: '#0d9488', belly: '#99f6e4' },
+    ],
+    shark: [
+      { body: '#1e3a5f', fin: '#2c5282', belly: '#cbd5e1' },
+      { body: '#1e4058', fin: '#2b5b7a', belly: '#bae6fd' },
+    ],
+    turtle: [
+      { body: '#0f6653', fin: '#0d9488', belly: '#fcd34d' },
+      { body: '#155e75', fin: '#0284c7', belly: '#fdba74' },
+    ],
+    school: [
+      { body: '#0284c7', fin: '#38bdf8', belly: '#bae6fd', stripe: 'rgba(8,36,48,0.26)' },
+      { body: '#d97706', fin: '#f59e0b', belly: '#fde68a', stripe: 'rgba(30,20,6,0.26)' },
+      { body: '#e11d48', fin: '#fb7185', belly: '#fecdd3', stripe: 'rgba(35,10,20,0.26)' },
+      { body: '#059669', fin: '#34d399', belly: '#a7f3d0', stripe: 'rgba(6,36,24,0.26)' },
+    ],
+    octopus: [
+      { body: '#5b21b6', fin: '#7c3aed', belly: '#ddd6fe' },
+      { body: '#be123c', fin: '#e11d48', belly: '#fecdd3' },
+    ],
+  };
+
+  function resolvePalette(c, isDaylight) {
+    if (!isDaylight) return c.pal;
+    const list = DAYLIGHT_PALETTES[c.type];
+    if (!list || !list.length) return c.pal;
+    const idx = c.palIdx ?? 0;
+    return list[idx % list.length];
+  }
+
   const LAYER_PROPS = [
     { alphaScale: 0.42, speedScale: 0.62, sizeScale: 0.58 },
     { alphaScale: 0.72, speedScale: 0.85, sizeScale: 0.84 },
@@ -551,7 +599,8 @@ export function initAnimation() {
     const speedPx = (28 + Math.random() * 32) * lp.speedScale;
     const dist = (width || 1440) + size * 6;
     const palList = PALETTES[type] || PALETTES.fish;
-    const pal = palList[Math.floor(Math.random() * palList.length)];
+    const palIdx = Math.floor(Math.random() * palList.length);
+    const pal = palList[palIdx];
     return {
       type,
       fromLeft,
@@ -559,6 +608,7 @@ export function initAnimation() {
       y,
       size,
       pal,
+      palIdx,
       alpha: (0.52 + Math.random() * 0.30) * lp.alphaScale,
       startX: fromLeft ? -size * 3.5 : (width || 1440) + size * 3.5,
       endX: fromLeft ? (width || 1440) + size * 3.5 : -size * 3.5,
@@ -601,6 +651,7 @@ export function initAnimation() {
   function drawFrame(now) {
     const dt = Math.min(34, Math.max(4, now - prevNow)) / 16.667; // 1.0 @ 60fps
     prevNow = now;
+    const isDaylight = document.documentElement.getAttribute('data-theme') === 'daylight';
 
     ctx.clearRect(0, 0, width, height);
 
@@ -610,9 +661,13 @@ export function initAnimation() {
     for (let i = 0; i < LINE_COUNT; i++) {
       const ratio = (i + 1) / (LINE_COUNT + 1);
       const baseY = height * (0.14 + ratio * 0.74);
-      const alpha = 0.025 + (1 - Math.abs(ratio - 0.5) * 2) * 0.032;
+      const alpha = isDaylight
+        ? 0.055 + (1 - Math.abs(ratio - 0.5) * 2) * 0.065
+        : 0.025 + (1 - Math.abs(ratio - 0.5) * 2) * 0.032;
       ctx.beginPath();
-      ctx.strokeStyle = `rgba(45, 212, 191, ${alpha.toFixed(3)})`;
+      ctx.strokeStyle = isDaylight
+        ? `rgba(12, 110, 140, ${alpha.toFixed(3)})`
+        : `rgba(45, 212, 191, ${alpha.toFixed(3)})`;
       for (let x = 0; x <= width + step; x += step) {
         const y = baseY + Math.sin(x * 0.0022 + now * 0.0003 + i * 0.9) * 15;
         if (x === 0) ctx.moveTo(x, y);
@@ -624,7 +679,7 @@ export function initAnimation() {
     if (!creaturesEnabled) return;
 
     // 2. Rising bubbles (batched path!)
-    ctx.lineWidth = 0.65;
+    ctx.lineWidth = isDaylight ? 0.9 : 0.65;
     for (let i = 0; i < bubbles.length; i++) {
       const b = bubbles[i];
       if (!b.active) continue;
@@ -639,7 +694,9 @@ export function initAnimation() {
       if (b.ambient && b.y < -10) { b.y = height + 10; b.x = Math.random() * width; }
       ctx.beginPath();
       ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(130, 226, 255, ${b.alpha.toFixed(2)})`;
+      ctx.strokeStyle = isDaylight
+        ? `rgba(12, 102, 138, ${Math.min(0.42, b.alpha * 1.65).toFixed(2)})`
+        : `rgba(130, 226, 255, ${b.alpha.toFixed(2)})`;
       ctx.stroke();
     }
 
@@ -713,16 +770,17 @@ export function initAnimation() {
 
         const rx = c.px + parallaxX * pScale;
         const ry = c.py + parallaxY * pScale;
-        const a = c.alpha * edgeFade;
+        const a = isDaylight ? Math.min(0.95, c.alpha * edgeFade * 1.2) : (c.alpha * edgeFade);
+        const pal = resolvePalette(c, isDaylight);
 
         switch (c.type) {
-          case 'fish':      drawFish(rx, ry, c.size, c.pal, !c.fromLeft, a, c.phase, c.tilt); break;
-          case 'jellyfish': drawJellyfish(rx, ry, c.size, c.pal, a, c.phase); break;
-          case 'turtle':    drawSeaTurtle(rx, ry, c.size, c.pal, !c.fromLeft, a, c.phase); break;
-          case 'manta':     drawManta(rx, ry, c.size, c.pal, !c.fromLeft, a, c.phase); break;
-          case 'shark':     drawShark(rx, ry, c.size, c.pal, !c.fromLeft, a, c.phase); break;
-          case 'school':    drawSchool(rx, ry, c.pal, !c.fromLeft, a, c.phase, c.tilt); break;
-          case 'octopus':   drawOctopus(rx, ry, c.size, c.pal, a, c.phase); break;
+          case 'fish':      drawFish(rx, ry, c.size, pal, !c.fromLeft, a, c.phase, c.tilt); break;
+          case 'jellyfish': drawJellyfish(rx, ry, c.size, pal, a, c.phase); break;
+          case 'turtle':    drawSeaTurtle(rx, ry, c.size, pal, !c.fromLeft, a, c.phase); break;
+          case 'manta':     drawManta(rx, ry, c.size, pal, !c.fromLeft, a, c.phase); break;
+          case 'shark':     drawShark(rx, ry, c.size, pal, !c.fromLeft, a, c.phase); break;
+          case 'school':    drawSchool(rx, ry, pal, !c.fromLeft, a, c.phase, c.tilt); break;
+          case 'octopus':   drawOctopus(rx, ry, c.size, pal, a, c.phase); break;
         }
       }
     }

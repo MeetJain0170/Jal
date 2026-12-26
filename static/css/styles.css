@@ -48,7 +48,7 @@ body {
 }
 
 [data-theme="daylight"] #bathymetry-canvas {
-  opacity: 0.14;
+  opacity: 0.82;
 }
 
 /* Focus visibility */
@@ -1496,9 +1496,10 @@ body.mode-developer .consumer-only {
   transition: flex 420ms var(--ease);
 }
 
-.dz.near { background: #e2f1f8; }
-.dz.mid  { background: #5a87a3; }
-.dz.far  { background: #193146; }
+/* Matches MiDaS Inferno colormap: Near (yellow-orange) -> Mid (crimson-magenta) -> Far (purple-indigo) */
+.dz.near { background: linear-gradient(90deg, #fcffa4 0%, #f9b621 55%, #ed6925 100%); }
+.dz.mid  { background: linear-gradient(90deg, #dd513a 0%, #b63679 55%, #781c6d 100%); }
+.dz.far  { background: linear-gradient(90deg, #51127c 0%, #280b53 55%, #0d0829 100%); }
 
 .dz-labels {
   display: flex;
