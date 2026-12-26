@@ -593,30 +593,83 @@ body.mode-developer .consumer-only {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   ASYMMETRIC EDITORIAL INTAKE WORKSPACE (Full-Viewport Balanced Composition)
+   TRADEAI-STYLE 3-ROW ABOVE-THE-FOLD BENTO INTAKE (Zero Void, Zero Clipping)
    ═══════════════════════════════════════════════════════════════════════════ */
-.intake-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.28fr);
-  gap: 36px;
-  align-items: center;
-  min-height: calc(100dvh - 108px);
-  padding: 8px 0 16px;
-}
-
-.editorial-col {
+.intake-workspace {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  min-width: 0;
+  gap: 16px;
+  width: 100%;
+}
+
+.command-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 18px;
+}
+
+.command-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.command-title {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink-1);
+}
+
+.command-badge {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--ink-3);
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+}
+
+.command-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.intake-top-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+
+.hero-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.hero-panel-body {
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  height: 100%;
 }
 
 .hero-title {
   font-family: var(--font-display);
-  font-size: clamp(2.15rem, 3.6vw, 3.3rem);
+  font-size: clamp(1.75rem, 2.5vw, 2.35rem);
   font-weight: 700;
-  line-height: 1.06;
-  letter-spacing: -0.035em;
+  line-height: 1.08;
+  letter-spacing: -0.03em;
   color: var(--ink-1);
   overflow-wrap: break-word;
   text-wrap: balance;
@@ -628,11 +681,38 @@ body.mode-developer .consumer-only {
 }
 
 .hero-lead {
-  font-size: 0.98rem;
+  font-size: 0.9rem;
   color: var(--ink-2);
-  max-width: 50ch;
-  line-height: 1.65;
+  max-width: 58ch;
+  line-height: 1.55;
   text-wrap: pretty;
+}
+
+.dropzone-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.dropzone-panel .dropzone {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 22px;
+  border-bottom: none;
+}
+
+.dropzone-panel .intake-video-controls {
+  margin-top: 0;
+  padding: 12px 18px;
+  background: var(--jd-header-tint);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.samples-body {
+  padding: 14px 16px 16px;
 }
 
 /* Spec list (replaces generic 3-icon-card AI slop) */
@@ -839,8 +919,8 @@ body.mode-developer .consumer-only {
 
 .samples-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .sample-card {
@@ -2394,15 +2474,13 @@ body.mode-developer .consumer-only {
    RESPONSIVE BREAKPOINTS (PC >=1200, Tablet 768-1199, Mobile <=767)
    ═══════════════════════════════════════════════════════════════════════════ */
 @media (max-width: 1120px) {
-  .intake-grid {
+  .intake-top-row {
     grid-template-columns: minmax(0, 1fr);
-    min-height: auto;
-    align-items: start;
-    gap: 24px;
+    gap: 14px;
   }
 
   .samples-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .telemetry-row-detect,

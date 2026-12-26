@@ -18,8 +18,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/tokens.css?v=20261226e">
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261226e">
+  <link rel="stylesheet" href="/static/css/tokens.css?v=20261226f">
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261226f">
 </head>
 <body class="mode-consumer">
   <div class="backdrop-layer" aria-hidden="true"></div>
@@ -31,12 +31,9 @@
       <div class="sidebar-brand-row">
         <a href="/" class="brand">
           <div class="brand-mark" aria-hidden="true">
-            <img src="/static/img/logo.svg" alt="JalDrishti" width="34" height="34">
+            <img src="/static/img/logo.svg" alt="JalDrishti" width="32" height="32">
           </div>
-          <div class="brand-text">
-            <span class="brand-name">Jal<span>Drishti</span></span>
-            <span class="brand-sub">Maritime Vision</span>
-          </div>
+          <span class="brand-name">Jal<span>Drishti</span></span>
         </a>
 
         <div class="sidebar-brand-actions">
@@ -102,96 +99,122 @@
     <!-- ═══════════ CONSOLE / SINGLE IMAGE TAB ═══════════ -->
     <main class="tab-content active" id="single-tab">
 
-      <!-- Asymmetric Editorial Intake (Hero + Upload + 1-Click Samples) -->
-      <section class="intake-grid" id="intakeWorkspace">
-        <div class="editorial-col">
-          <h1 class="hero-title">Restore murky subsea imagery into <em>actionable vision</em>.</h1>
-          <p class="hero-lead">
-            Drop any raw underwater image or video anywhere on screen, or launch a 1-click subsea scene, for instant optical restoration, pixel-mask species identification, monocular depth, and telemetry.
-          </p>
-
-          <dl class="spec-list consumer-only">
-            <div class="spec-item">
-              <dt>True-Color Restoration</dt>
-              <dd>Clears green/blue water haze &amp; restores natural reef colors</dd>
-            </div>
-            <div class="spec-item">
-              <dt>Marine Wildlife Guide</dt>
-              <dd>Highlights fish, sharks, sea lions, turtles &amp; divers cleanly</dd>
-            </div>
-            <div class="spec-item">
-              <dt>Smooth Video Studio</dt>
-              <dd>Flicker-free clip restoration &amp; live ROV webcam feed</dd>
-            </div>
-            <div class="spec-item">
-              <dt>Depth &amp; Ocean Insights</dt>
-              <dd>Visibility distance, reef ecology &amp; 3D depth map</dd>
-            </div>
-          </dl>
-
-          <dl class="spec-list dev-only">
-            <div class="spec-item">
-              <dt>Image &amp; Zero-Flicker Video</dt>
-              <dd>Ancuti Pyramid + U-Net + DISFlow IIR</dd>
-            </div>
-            <div class="spec-item">
-              <dt>Pixel-Exact Species ID</dt>
-              <dd>YOLOE-11 + FathomNet + DFN-CLIP + BioCLIP</dd>
-            </div>
-            <div class="spec-item">
-              <dt>Video Tracking &amp; Recurrence</dt>
-              <dd>BoT-SORT GMC + Bidirectional Track RNN</dd>
-            </div>
-            <div class="spec-item">
-              <dt>Depth, Optics &amp; Agentic SOP</dt>
-              <dd>MiDaS + Dark Channel + Maritime RAG / n8n</dd>
-            </div>
-          </dl>
-        </div>
-
-        <div class="intake-card">
-          <div class="dropzone" id="dropZone">
-            <div class="dropzone-icon" aria-hidden="true">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+      <!-- TradeAI-Style Full-Viewport Above-the-Fold Bento Intake -->
+      <section class="intake-workspace" id="intakeWorkspace">
+        <!-- Row 1: Compact Command Bar -->
+        <header class="command-bar panel">
+          <div class="command-bar-left">
+            <h2 class="command-title">Vision Console</h2>
+            <span class="command-badge">Drag, drop, or Ctrl+V anywhere</span>
+          </div>
+          <div class="command-bar-actions">
+            <label for="fileInput" class="btn btn-warm btn-sm">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                 <polyline points="17 8 12 3 7 8"/>
                 <line x1="12" y1="3" x2="12" y2="15"/>
               </svg>
+              Upload Media
+            </label>
+            <button type="button" class="btn btn-sm" id="btnToggleLiveCam">Live Webcam Feed</button>
+          </div>
+        </header>
+
+        <!-- Row 2: Balanced 12-Col Equal-Height Hero + Dropzone -->
+        <div class="intake-top-row">
+          <article class="panel hero-panel">
+            <div class="hero-panel-body">
+              <h1 class="hero-title">Restore murky subsea imagery into <em>actionable vision</em>.</h1>
+              <p class="hero-lead">
+                Optical color restoration, pixel-mask marine species identification, monocular depth relief, and persistent video tracking in one workspace.
+              </p>
+
+              <dl class="spec-list consumer-only">
+                <div class="spec-item">
+                  <dt>True-Color Restoration</dt>
+                  <dd>Clears green/blue water haze &amp; restores natural reef colors</dd>
+                </div>
+                <div class="spec-item">
+                  <dt>Marine Wildlife Guide</dt>
+                  <dd>Highlights fish, sharks, sea lions, turtles &amp; divers cleanly</dd>
+                </div>
+                <div class="spec-item">
+                  <dt>Smooth Video Studio</dt>
+                  <dd>Flicker-free clip restoration &amp; live ROV webcam feed</dd>
+                </div>
+                <div class="spec-item">
+                  <dt>Depth &amp; Ocean Insights</dt>
+                  <dd>Visibility distance, reef ecology &amp; 3D depth map</dd>
+                </div>
+              </dl>
+
+              <dl class="spec-list dev-only">
+                <div class="spec-item">
+                  <dt>Image &amp; Zero-Flicker Video</dt>
+                  <dd>Ancuti Pyramid + U-Net + DISFlow IIR</dd>
+                </div>
+                <div class="spec-item">
+                  <dt>Pixel-Exact Species ID</dt>
+                  <dd>YOLOE-11 + FathomNet + DFN-CLIP + BioCLIP</dd>
+                </div>
+                <div class="spec-item">
+                  <dt>Video Tracking &amp; Recurrence</dt>
+                  <dd>BoT-SORT GMC + Bidirectional Track RNN</dd>
+                </div>
+                <div class="spec-item">
+                  <dt>Depth, Optics &amp; Agentic SOP</dt>
+                  <dd>MiDaS + Dark Channel + Maritime RAG / n8n</dd>
+                </div>
+              </dl>
             </div>
-            <h2>Drop an underwater image or video</h2>
-            <p>Auto-detects media type. Drop another file anytime to switch instantly.</p>
-            <div class="intake-actions-row">
-              <label for="fileInput" class="btn btn-warm">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          </article>
+
+          <article class="panel dropzone-panel">
+            <div class="dropzone" id="dropZone">
+              <div class="dropzone-icon" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                   <polyline points="17 8 12 3 7 8"/>
                   <line x1="12" y1="3" x2="12" y2="15"/>
                 </svg>
-                Choose Image or Video
-              </label>
-              <button type="button" class="btn btn-warm-outline" id="btnToggleLiveCam">Live Webcam Feed</button>
+              </div>
+              <h2>Drop an underwater image or video</h2>
+              <p>Auto-detects media type. Drop another file anytime to switch instantly.</p>
+              <div class="intake-actions-row">
+                <label for="fileInput" class="btn btn-warm">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="17 8 12 3 7 8"/>
+                    <line x1="12" y1="3" x2="12" y2="15"/>
+                  </svg>
+                  Choose Image or Video
+                </label>
+              </div>
+              <input type="file" id="fileInput" accept="image/*,video/mp4,video/webm,video/quicktime,video/x-msvideo,video/*" hidden>
+              <div class="format-hint">JPG · PNG · WEBP · MP4 · MOV · WEBM · drag, browse, or Ctrl+V paste</div>
             </div>
-            <input type="file" id="fileInput" accept="image/*,video/mp4,video/webm,video/quicktime,video/x-msvideo,video/*" hidden>
-            <div class="format-hint">JPG · PNG · WEBP · MP4 · MOV · WEBM · drag, browse, or Ctrl+V paste</div>
 
             <div class="intake-video-controls dev-only">
-              <span class="samples-title" style="font-size:0.68rem;">Video Tracking Speed</span>
+              <span class="samples-title">Video Tracking Speed</span>
               <div class="seg-group" role="group" aria-label="Video speed profile">
                 <button type="button" class="seg-btn vid-profile-btn" data-profile="fast">Fast (4x)</button>
                 <button type="button" class="seg-btn vid-profile-btn active" data-profile="balanced">Balanced (3x)</button>
                 <button type="button" class="seg-btn vid-profile-btn" data-profile="precision">Precision (2x)</button>
               </div>
             </div>
-          </div>
+          </article>
+        </div>
 
-          <div class="samples-section" id="samplesSection">
-            <div class="samples-header">
-              <span class="samples-title">Try a sample image or ROV video</span>
-              <span class="samples-hint">1-click live pipeline</span>
-            </div>
+        <!-- Row 3: Full-Width 4-Column Sample Strip (100% Above the Fold) -->
+        <article class="panel samples-panel" id="samplesSection">
+          <div class="panel-header">
+            <div class="panel-title">Quick-Launch Subsea Scenes</div>
+            <span class="samples-hint">1-click live pipeline · images &amp; real underwater video</span>
+          </div>
+          <div class="samples-body">
             <div class="samples-grid" id="samplesGrid"></div>
           </div>
-        </div>
+        </article>
       </section>
 
       <!-- Unified Analysis Dashboard (shown after file/sample selection) -->
@@ -831,7 +854,7 @@
 
   <script type="module">
     import { initAnimation } from '/static/js/animation.js?v=20261226b';
-    import { initUI } from '/static/js/ui.js?v=20261226d';
+    import { initUI } from '/static/js/ui.js?v=20261226f';
     import { initVideoConsole } from '/static/js/video.js?v=20261226a';
 
     document.addEventListener('DOMContentLoaded', () => {

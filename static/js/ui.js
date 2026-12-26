@@ -1597,15 +1597,8 @@ function positionSegThumb(container) {
 }
 
 function initSlidingThumbs() {
-  const groups = () => Array.from(document.querySelectorAll('.nav-tabs, .seg-group'));
-  const syncAll = () => groups().forEach(positionSegThumb);
-  groups().forEach(g => {
-    g.style.position = 'relative';
-    g.addEventListener('click', () => requestAnimationFrame(() => positionSegThumb(g)));
-  });
-  window.addEventListener('resize', () => requestAnimationFrame(syncAll), { passive: true });
-  requestAnimationFrame(syncAll);
-  window._syncSegThumbs = syncAll;
+  // Clean native CSS active pills (zero JS bounding-box drift across flex/grid resizes)
+  window._syncSegThumbs = () => {};
 }
 
 function initRagSurveyQA() {
