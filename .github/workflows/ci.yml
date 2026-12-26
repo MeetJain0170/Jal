@@ -1,0 +1,71 @@
+name: JalDrishti CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-syntax:
+    name: Python & JS Syntax + Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Compile Python modules
+        run: |
+          python -m py_compile api.py config.py enhance.py model_loader.py wsgi.py utils.py losses.py
+          python -m py_compile agent/analyst.py analysis/image_quality.py analysis/threat_analysis.py analysis/water_quality.py
+          python -m py_compile depth/depth_estimator.py rag/retriever.py
+          python -m py_compile detection/pipeline.py detection/yoloe_detector.py detection/species_classifier.py detection/learned_probe.py
+          python -m py_compile video/processor.py video/temporal_enhancer.py video/temporal_rnn.py video/tracker_engine.py
+          python -m py_compile tests/test_api_smoke.py
+
+      - name: Ruff critical lint check
+        run: |
+          pip install --no-cache-dir ruff
+          ruff check --select E9,F63,F7,F82 api.py config.py enhance.py model_loader.py wsgi.py agent/ analysis/ depth/ detection/ rag/ video/ tests/
+
+      - name: Check frontend JavaScript syntax
+        run: |
+          for f in static/js/*.js; do
+            echo "Checking $f"
+            node --check "$f"
+          done
+
+  api-smoke:
+    name: API Smoke Tests
+    runs-on: ubuntu-latest
+    needs: lint-and-syntax
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install CPU runtime & test dependencies
+        run: |
+          pip install --upgrade pip
+          pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu torch torchvision
+          pip install --no-cache-dir flask flask-cors pillow numpy opencv-python-headless scipy scikit-image segmentation-models-pytorch python-dotenv pytest
+
+      - name: Run API smoke tests
+        env:
+          JALDRISHTI_PROFILE: cloud
+          LAZY_LOAD_MODELS: "true"
+          ENABLE_MIDAS: "false"
+        run: pytest -v tests/test_api_smoke.py
