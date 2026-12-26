@@ -97,6 +97,11 @@ def get_learned_probe(spec_keys: List[str], device: Optional[torch.device] = Non
     _PROBE_CHECKED = True
 
     ckpt_path = getattr(config, "CLIP_PROBE_PATH", os.path.join(config.CHECKPOINT_DIR, "clip_probe.pt"))
+    if ckpt_path and not os.path.exists(ckpt_path):
+        url = getattr(config, "CLIP_PROBE_URL", "")
+        if url:
+            from model_loader import ensure_checkpoint
+            ensure_checkpoint(ckpt_path, url, label="MarineCLIPProbe checkpoint")
     if not ckpt_path or not os.path.exists(ckpt_path):
         return None
     try:

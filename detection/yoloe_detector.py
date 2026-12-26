@@ -608,6 +608,11 @@ def get_custom_underwater_yolo():
     _CUSTOM_YOLO_CHECKED = True
 
     weights_path = getattr(config, "CUSTOM_UNDERWATER_YOLO", "")
+    if weights_path and not os.path.exists(weights_path):
+        url = getattr(config, "UNDERWATER_YOLO_URL", "")
+        if url:
+            from model_loader import ensure_checkpoint
+            ensure_checkpoint(weights_path, url, label="underwater YOLO checkpoint")
     if not weights_path or not os.path.exists(weights_path):
         return None
     try:

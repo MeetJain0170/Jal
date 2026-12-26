@@ -229,7 +229,7 @@ def _fuse_proposals_wbf(proposals: List[Dict[str, Any]], iou_thresh: float = 0.5
     if len(proposals) <= 1:
         return list(proposals)
 
-    src_rank = {"yoloe_seg": 3, "custom_yolo": 3, "fathomnet_megalodon": 2, "yoloe_pf_seg": 1}
+    src_rank = {"custom_yolo": 4, "yoloe_seg": 3, "fathomnet_megalodon": 2, "yoloe_pf_seg": 1}
     ordered = sorted(
         proposals,
         key=lambda d: (src_rank.get(str(d.get("source")), 0), float(d.get("confidence", 0.0))),
@@ -377,8 +377,8 @@ class MarineDetectionPipeline:
                 except Exception as exc:
                     logger.warning("FathomNet proposer failed: %s", exc)
 
-        # 1D) Optional Fine-Tuned Underwater YOLO11-Seg checkpoint (`outputs/checkpoints/underwater_yolo.pt`)
-        from detection.yoloe_detector import get_custom_underwater_yolo
+        # 1D) Primary Fine-Tuned Underwater YOLO11-Seg checkpoint (`outputs/checkpoints/underwater_yolo.pt`)
+        from detection.yoloe_detector import get_custom_underwater_yolo, _mask_poly_to_smooth_norm, _mask_geometry_quality
         custom_yolo = get_custom_underwater_yolo()
         if custom_yolo is not None:
             try:
@@ -388,16 +388,30 @@ class MarineDetectionPipeline:
                 )
                 if res_list and res_list[0].boxes is not None:
                     h_im, w_im = enhanced_rgb.shape[:2]
+                    masks_xy = res_list[0].masks.xy if getattr(res_list[0], "masks", None) is not None else None
                     for bi in range(len(res_list[0].boxes)):
                         c_conf = float(res_list[0].boxes.conf[bi].item())
                         cls_i = int(res_list[0].boxes.cls[bi].item())
                         cls_n = str(custom_yolo.names.get(cls_i, "fish")).lower()
                         x1, y1, x2, y2 = [float(v) for v in res_list[0].boxes.xyxy[bi].tolist()]
+                        bbox = [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)]
+                        poly = None
+                        mask_q = 0.72
+                        mask_source = "custom_yolo_bbox"
+                        if masks_xy is not None and bi < len(masks_xy) and len(masks_xy[bi]) >= 4:
+                            poly = _mask_poly_to_smooth_norm(masks_xy[bi], bbox, w_im, h_im)
+                            mask_q = _mask_geometry_quality(masks_xy[bi], bbox)
+                            mask_source = "custom_yolo_pixel_mask"
                         enh_props.append({
-                            "class": cls_n, "display_class": cls_n.title(), "raw_class": cls_n,
-                            "category": "Marine Life", "confidence": round(c_conf, 4),
-                            "det_confidence": round(c_conf, 4), "stage1_prior": round(c_conf, 4),
-                            "bbox": [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
+                            "class": cls_n, "display_class": cls_n.replace("_", " ").title(), "raw_class": cls_n,
+                            "category": "Diver" if cls_n == "diver" else ("Marine Debris" if "debris" in cls_n or "trash" in cls_n else "Marine Life"),
+                            "confidence": round(c_conf, 4),
+                            "det_confidence": round(c_conf, 4),
+                            "mask_quality": round(mask_q, 4),
+                            "stage1_prior": round(min(0.99, c_conf * 1.08), 4),
+                            "bbox": bbox,
+                            "polygon": poly,
+                            "mask_source": mask_source,
                             "source": "custom_yolo", "_domain": "enhanced",
                         })
                     engines.append("underwater-yolo")
