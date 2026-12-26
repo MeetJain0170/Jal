@@ -1,0 +1,191 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   JalDrishti Design Tokens (Figma SDS Two-Tier Primitive -> Semantic Pattern)
+   Color Space: Perceptually Uniform OKLCH (60-30-10 + Stepped Elevation)
+   Contrast: APCA Lc >= 75 primary ink · WCAG AA/AAA across Abyss & Daylight
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+:root {
+  /* ── TIER 1: PRIMITIVES (Theme-Agnostic OKLCH Scales) ───────────────────── */
+  --jd-p-ocean-950: oklch(14% 0.018 225);
+  --jd-p-ocean-900: oklch(18% 0.020 225);
+  --jd-p-ocean-850: oklch(22.5% 0.022 225);
+  --jd-p-ocean-800: oklch(28% 0.024 225);
+  --jd-p-ocean-925: oklch(16% 0.019 225);
+
+  --jd-p-paper-50:  oklch(97.5% 0.007 218);
+  --jd-p-paper-0:   oklch(100% 0 0);
+  --jd-p-paper-100: oklch(94.5% 0.010 218);
+  --jd-p-paper-150: oklch(91.5% 0.013 218);
+
+  --jd-p-teal-400:  oklch(74% 0.13 182);
+  --jd-p-teal-300:  oklch(81% 0.14 182);
+  --jd-p-teal-600:  oklch(52% 0.125 184);
+  --jd-p-teal-700:  oklch(44% 0.12 184);
+
+  --jd-p-coral-400: oklch(72% 0.15 42);
+  --jd-p-coral-300: oklch(78% 0.155 42);
+  --jd-p-coral-600: oklch(57% 0.16 38);
+  --jd-p-coral-700: oklch(49% 0.155 38);
+
+  --jd-p-ok-dark:     oklch(74% 0.14 155);
+  --jd-p-warn-dark:   oklch(80% 0.14 82);
+  --jd-p-danger-dark: oklch(72% 0.15 24);
+
+  --jd-p-ok-light:     oklch(52% 0.14 155);
+  --jd-p-warn-light:   oklch(62% 0.15 78);
+  --jd-p-danger-light: oklch(54% 0.18 24);
+
+  /* 8px Spatial Rhythm */
+  --jd-space-1: 4px;
+  --jd-space-2: 8px;
+  --jd-space-3: 12px;
+  --jd-space-4: 16px;
+  --jd-space-5: 20px;
+  --jd-space-6: 24px;
+  --jd-space-8: 32px;
+  --jd-space-10: 40px;
+
+  /* Typography */
+  --font-display: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+  --font-body:    'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  --font-mono:    'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Radii & Purposeful Motion (impeccable 110ms / 220ms / 380ms) */
+  --r-sm:        8px;
+  --r-md:        12px;
+  --r-lg:        16px;
+  --ease:        cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --t-micro:     110ms;
+  --t-fast:      180ms;
+  --t-med:       280ms;
+  --t-stage:     380ms;
+
+  /* ── TIER 2: SEMANTIC TOKENS (Default: Abyss Dark Mode) ─────────────────── */
+  --hue-ocean: 207;
+  --hue-teal:  173;
+  --hue-coral: 22;
+
+  /* 60% Dominant Floor & 30% Stepped Elevation Surfaces (+4.5% L per tier) */
+  --jd-bg-canvas:   var(--jd-p-ocean-950);
+  --jd-bg-well:     var(--jd-p-ocean-925);
+  --jd-bg-surface:  var(--jd-p-ocean-900);
+  --jd-bg-raised:   var(--jd-p-ocean-850);
+  --jd-bg-overlay:  var(--jd-p-ocean-800);
+  --jd-header-tint: oklch(21% 0.022 225 / 0.55);
+  --jd-specular:    oklch(92% 0.015 210 / 0.08);
+
+  /* Borders */
+  --jd-border-subtle: oklch(78% 0.025 220 / 0.11);
+  --jd-border-strong: oklch(78% 0.025 220 / 0.22);
+  --jd-border-accent: oklch(74% 0.13 182 / 0.42);
+  --jd-border-warm:   oklch(72% 0.15 42 / 0.45);
+
+  /* 10% Split-Complementary Accents (~7% Seafoam Teal + ~3% Coral-Amber) */
+  --jd-accent:            var(--jd-p-teal-400);
+  --jd-accent-hover:      var(--jd-p-teal-300);
+  --jd-accent-soft:       oklch(74% 0.13 182 / 0.13);
+  --jd-accent-ink:        oklch(15% 0.025 190);
+
+  --jd-accent-warm:       var(--jd-p-coral-400);
+  --jd-accent-warm-hover: var(--jd-p-coral-300);
+  --jd-accent-warm-soft:  oklch(72% 0.15 42 / 0.14);
+  --jd-accent-warm-ink:   oklch(15% 0.03 35);
+
+  /* Equal-Weight Semantic Status */
+  --jd-ok:          var(--jd-p-ok-dark);
+  --jd-ok-soft:     oklch(74% 0.14 155 / 0.13);
+  --jd-warn:        var(--jd-p-warn-dark);
+  --jd-warn-soft:   oklch(80% 0.14 82 / 0.13);
+  --jd-danger:      var(--jd-p-danger-dark);
+  --jd-danger-soft: oklch(72% 0.15 24 / 0.13);
+
+  /* Soft Off-White Ink Ladder (zero pure #fff halation) */
+  --jd-ink-1: oklch(92% 0.010 215);
+  --jd-ink-2: oklch(74% 0.018 218);
+  --jd-ink-3: oklch(59% 0.018 220);
+
+  /* Shimmer & Ambient Backdrop */
+  --jd-shimmer-a: oklch(20% 0.02 225);
+  --jd-shimmer-b: oklch(26% 0.025 215);
+  --jd-backdrop:
+    radial-gradient(ellipse 80% 44% at 15% -8%, oklch(74% 0.13 182 / 0.075), transparent 60%),
+    radial-gradient(ellipse 60% 38% at 88% -6%, oklch(72% 0.15 42 / 0.05), transparent 55%),
+    linear-gradient(180deg, oklch(15.5% 0.020 225) 0%, oklch(14% 0.018 225) 55%, oklch(12.5% 0.016 228) 100%);
+
+  /* Legacy Component Variable Aliases (keeps all existing styles.css rules synced) */
+  --bg-canvas:        var(--jd-bg-canvas);
+  --bg-surface:       var(--jd-bg-surface);
+  --bg-elevated:      var(--jd-bg-raised);
+  --bg-well:          var(--jd-bg-well);
+  --border-subtle:    var(--jd-border-subtle);
+  --border-strong:    var(--jd-border-strong);
+  --border-accent:    var(--jd-border-accent);
+  --border-warm:      var(--jd-border-warm);
+  --accent:           var(--jd-accent);
+  --accent-hover:     var(--jd-accent-hover);
+  --accent-soft:      var(--jd-accent-soft);
+  --accent-ink:       var(--jd-accent-ink);
+  --accent-warm:      var(--jd-accent-warm);
+  --accent-warm-hover:var(--jd-accent-warm-hover);
+  --accent-warm-soft: var(--jd-accent-warm-soft);
+  --accent-warm-ink:  var(--jd-accent-warm-ink);
+  --ok:               var(--jd-ok);
+  --ok-soft:          var(--jd-ok-soft);
+  --warn:             var(--jd-warn);
+  --warn-soft:        var(--jd-warn-soft);
+  --danger:           var(--jd-danger);
+  --danger-soft:      var(--jd-danger-soft);
+  --channel-r:        oklch(68% 0.17 22);
+  --channel-g:        oklch(74% 0.14 158);
+  --channel-b:        oklch(72% 0.13 248);
+  --ink-1:            var(--jd-ink-1);
+  --ink-2:            var(--jd-ink-2);
+  --ink-3:            var(--jd-ink-3);
+}
+
+/* ── DAYLIGHT FIELD MODE (High-Clarity Light Mode for Boats / Bright Sun) ─── */
+[data-theme="daylight"] {
+  color-scheme: light;
+
+  --jd-bg-canvas:   var(--jd-p-paper-50);
+  --jd-bg-well:     var(--jd-p-paper-100);
+  --jd-bg-surface:  var(--jd-p-paper-0);
+  --jd-bg-raised:   var(--jd-p-paper-100);
+  --jd-bg-overlay:  var(--jd-p-paper-150);
+  --jd-header-tint: oklch(96% 0.008 218 / 0.85);
+  --jd-specular:    oklch(100% 0 0 / 0.7);
+
+  --jd-border-subtle: oklch(26% 0.022 225 / 0.10);
+  --jd-border-strong: oklch(26% 0.022 225 / 0.20);
+  --jd-border-accent: oklch(52% 0.125 184 / 0.42);
+  --jd-border-warm:   oklch(57% 0.16 38 / 0.45);
+
+  --jd-accent:            var(--jd-p-teal-600);
+  --jd-accent-hover:      var(--jd-p-teal-700);
+  --jd-accent-soft:       oklch(52% 0.125 184 / 0.11);
+  --jd-accent-ink:        oklch(99% 0.004 200);
+
+  --jd-accent-warm:       var(--jd-p-coral-600);
+  --jd-accent-warm-hover: var(--jd-p-coral-700);
+  --jd-accent-warm-soft:  oklch(57% 0.16 38 / 0.12);
+  --jd-accent-warm-ink:   oklch(99% 0.004 40);
+
+  --jd-ok:          var(--jd-p-ok-light);
+  --jd-ok-soft:     oklch(52% 0.14 155 / 0.11);
+  --jd-warn:        var(--jd-p-warn-light);
+  --jd-warn-soft:   oklch(62% 0.15 78 / 0.12);
+  --jd-danger:      var(--jd-p-danger-light);
+  --jd-danger-soft: oklch(54% 0.18 24 / 0.11);
+
+  --jd-ink-1: oklch(19% 0.022 225);
+  --jd-ink-2: oklch(38% 0.022 224);
+  --jd-ink-3: oklch(50% 0.018 222);
+
+  --jd-shimmer-a: oklch(93% 0.008 218);
+  --jd-shimmer-b: oklch(97% 0.006 218);
+  --jd-backdrop:
+    radial-gradient(ellipse 80% 42% at 15% -10%, oklch(65% 0.09 185 / 0.09), transparent 60%),
+    radial-gradient(ellipse 60% 36% at 88% -8%, oklch(70% 0.10 42 / 0.06), transparent 55%),
+    linear-gradient(180deg, oklch(98.5% 0.006 218) 0%, oklch(97% 0.008 218) 100%);
+}
