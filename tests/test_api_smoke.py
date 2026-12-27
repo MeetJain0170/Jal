@@ -150,3 +150,79 @@ def test_metrics_feedback_missions_and_rag_ask():
     assert ask_body["success"] is True
     assert len(ask_body["answer"]) > 10
 
+
+def test_security_hardening():
+    client = api.app.test_client()
+
+    # 1. Security headers present
+    r = client.get("/api/health")
+    assert r.headers.get("X-Content-Type-Options") == "nosniff"
+    assert r.headers.get("X-Frame-Options") == "SAMEORIGIN"
+    assert "default-src 'self'" in (r.headers.get("Content-Security-Policy") or "")
+
+    # 2. SSRF blocked on untrusted webhook_url
+    rssrf = client.post("/api/webhooks/n8n", json={"webhook_url": "http://169.254.169.254/latest/meta-data/"})
+    assert rssrf.status_code == 400
+
+    # 3. Path traversal blocked on video routes
+    rtrav = client.get("/api/video/result/..secret")
+    assert rtrav.status_code == 400
+    rtrav2 = client.get("/api/video/result/..%2F..%2Fsecret")
+    assert rtrav2.status_code in (400, 404)
+
+    # 4. Invalid / XSS image payload blocked in gallery_save
+    rxss = client.post("/api/gallery/save", json={"enhanced_b64": "javascript:alert(1)", "filename": "x.png"})
+    assert rxss.status_code == 400
+
+    # 5. CSV formula injection neutralized
+    client.post(
+        "/api/feedback",
+        json={"filename": "=CMD()", "predicted_label": "+1+1", "corrected_label": "Shark"},
+    )
+    rcsv = client.get("/api/feedback/export?format=csv")
+    assert rcsv.status_code == 200
+    csv_text = rcsv.data.decode("utf-8")
+    assert "'=CMD()" in csv_text
+    assert "'+1+1" in csv_text
+
+
+def test_continuous_evaluation_reports():
+    client = api.app.test_client()
+    import base64
+    b64_img = "data:image/jpeg;base64," + base64.b64encode(_sample_image_bytes()).decode("ascii")
+
+    r_save = client.post(
+        "/api/reports/save",
+        json={
+            "filename": "shark_test.jpg",
+            "image_b64": b64_img,
+            "detector_engine": "yoloe+bioclip",
+            "alert_level": "Yellow",
+            "threat_score": 34.0,
+            "detection_count": 2,
+            "psnr": 28.4,
+            "ssim": 0.91,
+            "uiqm": 3.12,
+            "visibility_m": 7.5,
+            "markdown_report": "# JalDrishti Evaluation Report\n- Great White Shark (69%)",
+        },
+    )
+    assert r_save.status_code == 200
+    saved = r_save.get_json()
+    assert saved["success"] is True
+    assert saved["image_url"]
+
+    r_img = client.get(saved["image_url"])
+    assert r_img.status_code == 200
+    assert r_img.mimetype == "image/jpeg"
+
+    r_list = client.get("/api/reports")
+    assert r_list.status_code == 200
+    assert r_list.get_json()["count"] >= 1
+
+    r_md = client.get("/api/reports/export?format=md")
+    assert r_md.status_code == 200
+    assert b"Great White Shark" in r_md.data
+
+
+

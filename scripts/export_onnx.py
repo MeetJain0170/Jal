@@ -31,10 +31,7 @@ def export_unet_onnx(out_path: Path, opset: int = 17) -> bool:
     dummy = torch.randn(1, 3, config.IMAGE_HEIGHT, config.IMAGE_WIDTH, dtype=torch.float32)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    torch.onnx.export(
-        model,
-        dummy,
-        str(out_path),
+    export_kwargs = dict(
         export_params=True,
         opset_version=opset,
         do_constant_folding=True,
@@ -42,6 +39,10 @@ def export_unet_onnx(out_path: Path, opset: int = 17) -> bool:
         output_names=["restored"],
         dynamic_axes={"input": {0: "batch", 2: "height", 3: "width"}, "restored": {0: "batch", 2: "height", 3: "width"}},
     )
+    try:
+        torch.onnx.export(model, dummy, str(out_path), dynamo=False, **export_kwargs)
+    except TypeError:
+        torch.onnx.export(model, dummy, str(out_path), **export_kwargs)
     print(f"[ok] Exported U-Net ONNX -> {out_path} ({out_path.stat().st_size / 1e6:.1f} MB)")
     return True
 
