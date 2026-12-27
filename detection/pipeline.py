@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -176,6 +177,93 @@ def _dedupe_proposals(
     return kept
 
 
+def _filter_hud_and_watermark_artifacts(
+    detections: List[Dict[str, Any]],
+    img_rgb: np.ndarray,
+) -> List[Dict[str, Any]]:
+    """
+    Suppress synthetic corner watermarks (e.g., AI sparkle diamonds in bottom-right)
+    and pure camera HUD text overlays (top-left/bottom-left telemetry blocks) that
+    otherwise get misclassified as tiny Reef Fish or Survey Grid.
+    """
+    if not detections or img_rgb is None or img_rgb.size == 0:
+        return detections
+    h, w = img_rgb.shape[:2]
+    img_area = max(1.0, float(h * w))
+    out: List[Dict[str, Any]] = []
+    for d in detections:
+        bbox = d.get("bbox")
+        if not bbox or len(bbox) < 4:
+            out.append(d)
+            continue
+        x1, y1, x2, y2 = [float(v) for v in bbox]
+        bw, bh = max(1.0, x2 - x1), max(1.0, y2 - y1)
+        area_ratio = (bw * bh) / img_area
+        cx_n = (0.5 * (x1 + x2)) / max(1.0, float(w))
+        cy_n = (0.5 * (y1 + y2)) / max(1.0, float(h))
+        disp = str(d.get("display_class") or "").lower()
+
+        # 1) Small corner watermark/logo (bottom-right or top-right <1.4% frame area, near-square, bright monochrome)
+        in_corner = (cx_n >= 0.84 and cy_n >= 0.80) or (cx_n >= 0.86 and cy_n <= 0.16)
+        if in_corner and area_ratio <= 0.015 and 0.55 <= (bw / bh) <= 1.85:
+            ix1, iy1 = max(0, int(x1)), max(0, int(y1))
+            ix2, iy2 = min(w, int(x2)), min(h, int(y2))
+            crop = img_rgb[iy1:iy2, ix1:ix2]
+            if crop.size > 0:
+                hsv = np.max(crop, axis=2).astype(np.float32) - np.min(crop, axis=2).astype(np.float32)
+                bright_pct = float(np.mean(np.max(crop, axis=2) > 195))
+                low_sat = float(np.mean(hsv)) < 38.0
+                if low_sat and bright_pct >= 0.08:
+                    continue
+
+        # 2) Top-left / bottom-left camera HUD telemetry text block tagged as Survey Grid
+        in_hud_margin = (cy_n <= 0.14 or cy_n >= 0.88) and (cx_n <= 0.24 or cx_n >= 0.78)
+        if in_hud_margin and area_ratio <= 0.045 and ("survey grid" in disp or "equipment" in disp):
+            if float(d.get("confidence", 0.0)) < 0.55:
+                continue
+
+        out.append(d)
+    return out
+
+
+_TAXONOMY_INDEX: Optional[Dict[str, Dict[str, Any]]] = None
+
+
+def _enrich_with_taxonomy(detections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Attach IUCN status, operational group, and habitat from detection/taxonomy.json."""
+    global _TAXONOMY_INDEX
+    if _TAXONOMY_INDEX is None:
+        _TAXONOMY_INDEX = {}
+        tax_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "taxonomy.json")
+        if os.path.isfile(tax_path):
+            try:
+                import json
+                with open(tax_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                for row in data.get("classes", []):
+                    key = str(row.get("display_class", "")).strip().lower()
+                    slug = str(row.get("slug", "")).strip().lower()
+                    if key:
+                        _TAXONOMY_INDEX[key] = row
+                    if slug:
+                        _TAXONOMY_INDEX[slug] = row
+            except Exception:
+                pass
+    if not _TAXONOMY_INDEX:
+        return detections
+    for d in detections:
+        key = str(d.get("display_class") or "").strip().lower()
+        slug = str(d.get("class") or "").strip().lower()
+        meta = _TAXONOMY_INDEX.get(key) or _TAXONOMY_INDEX.get(slug)
+        if meta:
+            d.setdefault("scientific_name", meta.get("scientific_name", ""))
+            d["taxonomy_group"] = meta.get("group", "")
+            d["iucn_status"] = meta.get("iucn", "N/A")
+            d["habitat"] = meta.get("habitat", "")
+            d["risk_tier"] = meta.get("risk", "low")
+    return detections
+
+
 def _filter_diver_limb_fragments(detections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     Never tag a scuba diver's flipper, tank, arm, or shadow inside their body as
@@ -309,6 +397,9 @@ class MarineDetectionPipeline:
         imgsz: Optional[int] = None,
         is_video: bool = False,
         use_pf: Optional[bool] = None,
+        prompt_preset: str = "all",
+        custom_prompts: Optional[List[str]] = None,
+        deadline: Optional[float] = None,
     ) -> Tuple[List[Dict[str, Any]], List[str]]:
         """
         Stage 1: Gather high-recall pixel mask proposals from:
@@ -328,14 +419,18 @@ class MarineDetectionPipeline:
         raw_props: List[Dict[str, Any]] = []
         engines: List[str] = []
 
-        # 1A) Open-Vocab YOLOE-11-Seg (dual-pass: restored + raw)
+        # 1A) Open-Vocab YOLOE-11-Seg (enhanced pass; dual raw pass on GPU/full or when enhanced is sparse)
+        is_cuda = getattr(config.DEVICE, "type", "cpu") == "cuda"
+        is_full = getattr(config, "RUNTIME_PROFILE", "balanced") == "full"
         yoloe = get_yoloe_segmenter()
         if yoloe is not None:
             try:
+                if hasattr(yoloe, "set_dynamic_prompts"):
+                    yoloe.set_dynamic_prompts(preset=prompt_preset, custom_prompts=custom_prompts)
                 for p in yoloe.detect_and_segment(enhanced_rgb, imgsz=imgsz):
                     p["_domain"] = "enhanced"
                     enh_props.append(p)
-                if raw_rgb is not None:
+                if raw_rgb is not None and (is_cuda or is_full or len(enh_props) < 2):
                     for p in yoloe.detect_and_segment(raw_rgb, imgsz=imgsz):
                         p["_domain"] = "raw"
                         raw_props.append(p)
@@ -343,12 +438,17 @@ class MarineDetectionPipeline:
             except Exception as exc:
                 logger.warning("YOLOE open-vocab pass failed: %s", exc)
 
-        # 1B) Prompt-Free YOLOE-11s-Seg-PF Safety Net (skip on routine video keyframes unless enabled)
+        # 1B) Boundless Open-World Prompt-Free YOLOE-11s-Seg-PF (4,585 built-in concepts):
+        # On CPU runs at fast imgsz=480 (~140ms) even when known targets exist so novel
+        # co-occurring ocean objects are ALWAYS localized (strictly guarded by deadline).
         run_pf = (not is_video) if use_pf is None else bool(use_pf)
+        if run_pf and deadline is not None and (deadline - time.perf_counter()) < 2.2:
+            run_pf = False
         pf = get_yoloe_pf_proposer() if run_pf else None
         if pf is not None:
             try:
-                for p in pf.propose(enhanced_rgb, imgsz=imgsz):
+                pf_imgsz = int(imgsz or (640 if (is_cuda or is_full) else 480))
+                for p in pf.propose(enhanced_rgb, imgsz=pf_imgsz):
                     p["_domain"] = "enhanced"
                     enh_props.append(p)
                 img_area = max(1.0, float(enhanced_rgb.shape[0] * enhanced_rgb.shape[1]))
@@ -356,7 +456,7 @@ class MarineDetectionPipeline:
                     ((p["bbox"][2] - p["bbox"][0]) * (p["bbox"][3] - p["bbox"][1])) / img_area > 0.15
                     for p in (enh_props + raw_props)
                 )
-                if raw_rgb is not None and not has_large:
+                if raw_rgb is not None and not has_large and (is_cuda or is_full):
                     for p in pf.propose(raw_rgb, imgsz=imgsz):
                         p["_domain"] = "raw"
                         raw_props.append(p)
@@ -456,11 +556,18 @@ class MarineDetectionPipeline:
         track_cache: Optional[Dict[int, Dict[str, Any]]] = None,
         deep_species: bool = False,
         fallback_detector: Any = None,
+        prompt_preset: str = "all",
+        custom_prompts: Optional[List[str]] = None,
+        depth_norm: Optional[np.ndarray] = None,
+        visibility_m: float = 12.0,
     ) -> Tuple[List[Dict[str, Any]], str]:
         """
-        Run the complete v6 2-stage pipeline on a single frame.
+        Run the complete v9 Boundless 2-Stage Pipeline with Wall-Clock Deadline Guard
+        (default <= 8.5s on CPU) and shared 3D Metric Depth Geometry enrichment.
         Returns `(detections, engine_label)`.
         """
+        deadline = time.perf_counter() + float(getattr(config, "DETECT_BUDGET_SEC", 8.5))
+
         # 0) Optional Gemini 2.5 Flash High-Precision Boost (when enabled + API key present)
         if (deep_species or getattr(config, "ENABLE_GEMINI_SEGMENTATION", False)) and getattr(config, "GEMINI_API_KEY", ""):
             try:
@@ -471,9 +578,14 @@ class MarineDetectionPipeline:
             except Exception as gem_err:
                 logger.warning("Gemini native segmentation skipped: %s", gem_err)
 
-        # 1) Stage 1: Pixel-Exact Mask Proposals (YOLOE + Prompt-Free + FathomNet Megalodon)
+        # 1) Stage 1: Pixel-Exact Mask Proposals (YOLOE + Boundless PF + Underwater-YOLO)
         proposals, stage1_engines = self.propose_and_segment(
-            enhanced_rgb, raw_rgb=raw_rgb, is_video=(track_cache is not None)
+            enhanced_rgb,
+            raw_rgb=raw_rgb,
+            is_video=(track_cache is not None),
+            prompt_preset=prompt_preset,
+            custom_prompts=custom_prompts,
+            deadline=deadline,
         )
 
         # Optional custom marine best.pt rescue ONLY if Stage 1 returned zero proposals
@@ -494,45 +606,69 @@ class MarineDetectionPipeline:
         if not proposals:
             return [], "+".join(stage1_engines) if stage1_engines else "yoloe_v6"
 
-        # Dense fish school expansion: when >=6 Stage-1 fish targets appear, run high-res
-        # 960px + 2x2 tile expansion on enhanced_rgb before batched Stage-2 classification.
+        # Pre-attach 3D metric geometry (distance_m, bearing_deg, estimated_size_m) BEFORE
+        # Stage-2 & RAG Discovery so physical scale informs species/object resolution!
+        h_img, w_img = enhanced_rgb.shape[:2]
+        if depth_norm is not None:
+            from depth.depth_estimator import estimate_target_geometry
+            for p in proposals:
+                geom = estimate_target_geometry(depth_norm, p.get("bbox", []), w_img, h_img, visibility_m=visibility_m)
+                p.update(geom)
+
+        # Dense fish school expansion (strictly deadline-guarded so CPU NEVER breaches <10s SLA!)
         fish_count_s1 = sum(
             1 for p in proposals if str(p.get("raw_class", "")).lower().strip() in {"fish", "reef fish"}
         )
-        if track_cache is None and fish_count_s1 >= 6:
+        if track_cache is None and fish_count_s1 >= 6 and (deadline - time.perf_counter()) >= 3.2:
             dense_extra = self._collect_highres_proposals(
-                enhanced_rgb, max_area_ratio=0.05, use_pf=True,
+                enhanced_rgb, max_area_ratio=0.05, use_pf=False, deadline=deadline,
             )
             if dense_extra:
                 proposals = _dedupe_proposals(proposals + dense_extra, post_classified=False)
 
-        # 2) Stage 2: Specialist Crop Classification (SigLIP-2 Gate + BioCLIP Species ID)
+        # 2) Stage 2: Specialist Crop Classification (DFN-CLIP + 122+ BioCLIP + Boundless OOD RAG)
         from detection.species_classifier import get_species_classifier
 
         classifier = get_species_classifier()
         engine_parts = list(stage1_engines)
         if classifier is not None and classifier.is_ready:
-            # Classify on enhanced_rgb (true natural colors restored by Ancuti/U-Net Auto-Eval!)
             verified = classifier.classify_proposals(enhanced_rgb, proposals, track_cache=track_cache)
             engine_parts.append(classifier.active_tag)
         else:
             verified = proposals
 
-        # Sparse / cavern single-frame tiny-target rescue:
-        # When 640px full-frame returns 0 targets (or only 1 tiny <2% target), probe raw_rgb
-        # at 960px + overlapping 2x2 tiles with prompted yoloe_seg so camouflaged/tiny fish are caught.
-        img_area = max(1.0, float(enhanced_rgb.shape[0] * enhanced_rgb.shape[1]))
+        # Sparse / cavern single-frame tiny-target rescue (deadline-guarded)
+        img_area = max(1.0, float(h_img * w_img))
         max_verified_area = max(
             (((d["bbox"][2] - d["bbox"][0]) * (d["bbox"][3] - d["bbox"][1])) / img_area for d in verified),
             default=0.0,
         )
-        if track_cache is None and (len(verified) == 0 or (len(verified) == 1 and max_verified_area < 0.02)):
+        if (
+            track_cache is None
+            and (deadline - time.perf_counter()) >= 2.2
+            and (len(verified) == 0 or (len(verified) == 1 and max_verified_area < 0.02))
+        ):
             rescue_dets = self._sparse_highres_rescue(
                 raw_rgb if raw_rgb is not None else enhanced_rgb,
                 classifier=classifier,
+                deadline=deadline,
             )
             if rescue_dets:
                 verified.extend(rescue_dets)
+
+        # Attach 3D metric geometry to any rescue detections too + Physical Scale Sanity check
+        if depth_norm is not None:
+            from depth.depth_estimator import estimate_target_geometry
+            mega_slugs = {"whale", "whale_shark", "humpback_whale", "blue_whale", "submarine"}
+            for d in verified:
+                if d.get("distance_m") is None:
+                    d.update(estimate_target_geometry(depth_norm, d.get("bbox", []), w_img, h_img, visibility_m=visibility_m))
+                sz = d.get("estimated_size_m")
+                if sz is not None and sz < 0.35 and str(d.get("class", "")).lower() in mega_slugs and float(d.get("confidence", 0.0)) < 0.72:
+                    d["display_class"] = "Reef Fish"
+                    d["class"] = "fish"
+                    d["scientific_name"] = "Actinopterygii"
+                    d["scale_sanity_adjusted"] = True
 
         # Drop whole-frame prompt-free background boxes (>86% area, e.g. 'summer evening' sky/water)
         # BEFORE limb filtering whenever tighter foreground targets (<=65% area) are already verified.
@@ -549,16 +685,58 @@ class MarineDetectionPipeline:
                 )
             ]
 
-        # 3) Clean Post-Classification Refinement (NO legacy Sea Turtle overwrite!)
+        # 3) Clean Post-Classification Refinement (HUD/watermark guard + limb filter + taxonomy enrichment)
+        verified = _filter_hud_and_watermark_artifacts(verified, enhanced_rgb)
         verified = _filter_diver_limb_fragments(verified)
         verified = _dedupe_proposals(verified, post_classified=True, img_shape=enhanced_rgb.shape[:2])
+        verified = _enrich_with_taxonomy(verified)
 
         min_conf = float(getattr(config, "DETECTION_MIN_CONFIDENCE", 0.14))
         verified = [d for d in verified if float(d.get("confidence", 0.0)) >= min_conf]
         verified.sort(key=lambda x: float(x.get("confidence", 0.0)), reverse=True)
 
-        engine_label = " + ".join(engine_parts) if engine_parts else "yoloe_v6"
+        engine_label = " + ".join(engine_parts) if engine_parts else "yoloe_v8"
         return verified[:55], engine_label
+
+    def zoom_recheck_crop(
+        self,
+        img_rgb: np.ndarray,
+        bbox: List[float],
+        pad_ratio: float = 0.35,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Agentic Vision Tool (ViperGPT/VisProg style): crops a padded 2x region
+        around a low-confidence or high-threat detection and re-verifies it via
+        Stage-2 DFN-CLIP + BioCLIP for sharper species confirmation.
+        """
+        from detection.species_classifier import get_species_classifier
+
+        classifier = get_species_classifier()
+        if classifier is None or not classifier.is_ready or img_rgb is None or img_rgb.size == 0:
+            return None
+        h, w = img_rgb.shape[:2]
+        x1, y1, x2, y2 = [float(v) for v in bbox]
+        bw, bh = max(8.0, x2 - x1), max(8.0, y2 - y1)
+        px, py = bw * pad_ratio, bh * pad_ratio
+        cx1, cy1 = max(0, int(x1 - px)), max(0, int(y1 - py))
+        cx2, cy2 = min(w, int(x2 + px)), min(h, int(y2 + py))
+        if (cx2 - cx1) < 16 or (cy2 - cy1) < 16:
+            return None
+        sub = img_rgb[cy1:cy2, cx1:cx2]
+        local_box = [max(0.0, x1 - cx1), max(0.0, y1 - cy1), min(float(cx2 - cx1), x2 - cx1), min(float(cy2 - cy1), y2 - cy1)]
+        prop = [{"bbox": local_box, "confidence": 0.65, "det_confidence": 0.65, "raw_class": "marine_target", "source": "agent_zoom_recheck"}]
+        res = classifier.classify_proposals(sub, prop, track_cache=None)
+        if not res:
+            return {"rejected_as_distractor": True}
+        top = _enrich_with_taxonomy(res)[0]
+        return {
+            "rejected_as_distractor": False,
+            "display_class": top.get("display_class"),
+            "scientific_name": top.get("scientific_name", ""),
+            "confidence": round(float(top.get("confidence", 0.0)), 3),
+            "category": top.get("category", "Marine Life"),
+            "iucn_status": top.get("iucn_status", "N/A"),
+        }
 
     def _collect_highres_proposals(
         self,
@@ -566,8 +744,9 @@ class MarineDetectionPipeline:
         *,
         max_area_ratio: float = 0.025,
         use_pf: bool = False,
+        deadline: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
-        """Collect 960px full-frame + 2x2 overlapping tile proposals without seam-clipped artifacts."""
+        """Deadline-guarded high-res 832px pass + saliency-ranked ROI tiles (max 2 on CPU)."""
         from detection.yoloe_detector import get_yoloe_pf_proposer, get_yoloe_segmenter
 
         yoloe = get_yoloe_segmenter()
@@ -576,14 +755,16 @@ class MarineDetectionPipeline:
 
         h, w = probe_rgb.shape[:2]
         img_area = max(1.0, float(h * w))
+        is_cuda = getattr(config.DEVICE, "type", "cpu") == "cuda"
         allowed_raw = {
             "fish", "reef fish", "shark", "sea turtle", "octopus",
             "jellyfish", "squid", "crab", "lobster", "diver", "scuba diver", "naval mine",
         }
         candidates: List[Dict[str, Any]] = []
 
-        # 1) Full-frame 960px prompted scan
-        for p in yoloe.detect_and_segment(probe_rgb, imgsz=960):
+        # 1) Full-frame high-res prompted scan (832px on CPU, 960px on GPU)
+        hi_sz = 960 if is_cuda else 832
+        for p in yoloe.detect_and_segment(probe_rgb, imgsz=hi_sz):
             x1, y1, x2, y2 = [float(v) for v in p.get("bbox", [0, 0, 0, 0])]
             area_ratio = max(0.0, (x2 - x1) * (y2 - y1)) / img_area
             if str(p.get("raw_class", "")).lower().strip() in allowed_raw and area_ratio < max(0.12, max_area_ratio):
@@ -592,23 +773,37 @@ class MarineDetectionPipeline:
                 p_copy["det_confidence"] = float(p.get("confidence", 0.25))
                 candidates.append(p_copy)
 
-        pf = get_yoloe_pf_proposer() if use_pf else None
+        if deadline is not None and (deadline - time.perf_counter()) < 2.4:
+            return _dedupe_proposals(candidates, post_classified=False) if candidates else []
 
-        # 2) Overlapping 2x2 tile scan for small/crowded subjects
+        pf = get_yoloe_pf_proposer() if (use_pf and is_cuda) else None
+
+        # 2) Rank 2x2 tiles by Sobel edge/texture density; scan top-2 on CPU (all 4 on GPU)
+        import cv2
+        gray = cv2.cvtColor(probe_rgb, cv2.COLOR_RGB2GRAY)
         windows = [
             (0, 0, int(w * 0.60), int(h * 0.60)),
             (int(w * 0.40), 0, w, int(h * 0.60)),
             (0, int(h * 0.40), int(w * 0.60), h),
             (int(w * 0.40), int(h * 0.40), w, h),
         ]
+        if not is_cuda:
+            def _tile_energy(win):
+                wx1, wy1, wx2, wy2 = win
+                patch = gray[wy1:wy2:2, wx1:wx2:2]
+                return float(cv2.Laplacian(patch, cv2.CV_32F).var()) if patch.size > 0 else 0.0
+            windows = sorted(windows, key=_tile_energy, reverse=True)[:2]
+
         for wx1, wy1, wx2, wy2 in windows:
+            if deadline is not None and (deadline - time.perf_counter()) < 1.5:
+                break
             tile = probe_rgb[wy1:wy2, wx1:wx2]
             th, tw = tile.shape[:2]
             if th < 64 or tw < 64:
                 continue
-            tile_props = list(yoloe.detect_and_segment(tile, imgsz=640))
+            tile_props = list(yoloe.detect_and_segment(tile, imgsz=512 if not is_cuda else 640))
             if pf is not None:
-                for pfp in pf.propose(tile, imgsz=640):
+                for pfp in pf.propose(tile, imgsz=512):
                     if str(pfp.get("raw_class", "")).lower().strip() in {"fish", "reef fish", "person", "diver", "scuba diver"}:
                         tile_props.append(pfp)
             for tp in tile_props:
@@ -643,9 +838,10 @@ class MarineDetectionPipeline:
         probe_rgb: np.ndarray,
         *,
         classifier: Any = None,
+        deadline: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
-        """High-res 960px + 2x2 overlapping tile scan for sparse/cavern tiny targets."""
-        deduped = self._collect_highres_proposals(probe_rgb, max_area_ratio=0.025, use_pf=False)
+        """Deadline-guarded high-res + saliency tile scan for sparse/cavern tiny targets."""
+        deduped = self._collect_highres_proposals(probe_rgb, max_area_ratio=0.025, use_pf=False, deadline=deadline)
         if not deduped:
             return []
         if classifier is not None and classifier.is_ready:

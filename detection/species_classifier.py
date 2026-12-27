@@ -26,7 +26,10 @@ Video-Ready Design:
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -87,6 +90,7 @@ SIGLIP_SPECS: Tuple[GateClassSpec, ...] = (
             "open blue underwater sunlight rays sunbeams and water surface",
             "empty underwater ocean water surface ripples and reflections",
             "underwater air bubbles rising in empty blue water",
+            "empty blue green open underwater ocean water column with no fish or animals",
         ),
     ),
     GateClassSpec(
@@ -103,7 +107,23 @@ SIGLIP_SPECS: Tuple[GateClassSpec, ...] = (
             "featureless dark shadow silhouette projected on ocean floor sand beneath an animal",
         ),
     ),
+    GateClassSpec(
+        "dist_hud_overlay", "distractor", "HUD Watermark", "__distractor__", "Distractor",
+        (
+            "white geometric star diamond watermark logo overlay in the corner of an image",
+            "camera HUD text timestamp telemetry numbers overlay on underwater video frame",
+            "digital reticle crosshair or white corner bracket text overlay on dark background",
+        ),
+    ),
     # 2) Maritime Ops & Security Targets
+    GateClassSpec(
+        "ops_rov", "maritime_ops", "Subsea ROV", "rov", "Equipment",
+        (
+            "yellow industrial underwater remotely operated vehicle ROV robot with thrusters and lights",
+            "autonomous underwater vehicle AUV or subsea inspection drone with robotic manipulator arm",
+        ),
+        min_prob=0.10,
+    ),
     GateClassSpec(
         "ops_diver", "maritime_ops", "Scuba Diver", "diver", "Diver",
         (
@@ -336,6 +356,115 @@ BIOCLIP_SPECS: Tuple[BioSpeciesSpec, ...] = (
     BioSpeciesSpec("bio_algae", "Marine Algae", "__distractor__", "Chlorophyta", "Distractor", ("green marine algae", "sea lettuce algae")),
 )
 
+# Curated open-world non-biological underwater objects allowed to pass through
+# directly from YOLOE Prompt-Free (4,585 classes) without being collapsed into generic debris.
+_OPEN_WORLD_PF_ALLOWLIST: Dict[str, Tuple[str, str, str]] = {
+    "anchor": ("Ship Anchor", "anchor", "Marine Debris"),
+    "tire": ("Submerged Tire", "trash_tire", "Marine Debris"),
+    "tyre": ("Submerged Tire", "trash_tire", "Marine Debris"),
+    "barrel": ("Submerged Drum / Barrel", "trash_can", "Marine Debris"),
+    "drum": ("Submerged Drum / Barrel", "trash_can", "Marine Debris"),
+    "bottle": ("Plastic Bottle Debris", "trash_plastic_bottle", "Marine Debris"),
+    "can": ("Metal Can Debris", "trash_can", "Marine Debris"),
+    "camera": ("Underwater Camera", "equipment", "Equipment"),
+    "helmet": ("Diving Helmet", "equipment", "Equipment"),
+    "buoy": ("Subsurface Buoy", "sensor_buoy", "Equipment"),
+    "chain": ("Anchor Chain", "anchor_scar", "Marine Debris"),
+    "propeller": ("Vessel Propeller", "boat", "Surface Vessel"),
+    "crate": ("Submerged Crate", "debris", "Marine Debris"),
+    "cage": ("Aquaculture / Shark Cage", "aquaculture_cage", "Equipment"),
+    "kayak": ("Surface Kayak", "boat", "Surface Vessel"),
+    "surfboard": ("Surface Surfboard", "boat", "Surface Vessel"),
+    "flashlight": ("Dive Torch", "equipment", "Equipment"),
+    "bicycle": ("Submerged Bicycle", "debris", "Marine Debris"),
+    "car": ("Submerged Vehicle", "trash_wreckage", "Marine Debris"),
+    "airplane": ("Sunken Aircraft", "trash_wreckage", "Marine Debris"),
+    "plane": ("Sunken Aircraft", "trash_wreckage", "Marine Debris"),
+    "robot": ("Subsea ROV", "rov", "Equipment"),
+    "drone": ("Subsea ROV", "rov", "Equipment"),
+}
+
+
+def _infer_family_slug(slug: str, display_class: str) -> str:
+    """Map fine-grained taxonomy species to Gate-A broad family slug for hierarchical fusion."""
+    s = f"{slug} {display_class}".lower()
+    if "whale shark" in s:
+        return "whale_shark"
+    if "shark" in s:
+        return "shark"
+    if "ray" in s or "manta" in s:
+        return "ray"
+    if "whale" in s:
+        return "whale"
+    if "orca" in s:
+        return "orca"
+    if "dolphin" in s:
+        return "dolphin"
+    if "sea lion" in s or "seal" in s:
+        return "sea_lion"
+    if "manatee" in s or "dugong" in s:
+        return "manatee"
+    if "turtle" in s:
+        return "sea_turtle"
+    if "barracuda" in s:
+        return "barracuda"
+    if "eel" in s or "snake" in s or "krait" in s:
+        return "eel"
+    if "jellyfish" in s or "man o' war" in s:
+        return "jellyfish"
+    if "octopus" in s or "cuttlefish" in s or "squid" in s or "nautilus" in s:
+        return "octopus"
+    if "crab" in s or "lobster" in s or "shrimp" in s:
+        return "crab"
+    if "starfish" in s or "urchin" in s or "cucumber" in s or "feather star" in s or "clam" in s or "snail" in s or "nudibranch" in s or "worm" in s:
+        return "starfish"
+    if "coral" in s or "sponge" in s or "anemone" in s or "sea fan" in s:
+        return "coral"
+    return "fish"
+
+
+def _load_expanded_bioclip_specs() -> Tuple[BioSpeciesSpec, ...]:
+    """
+    Dynamically merge all Marine Life species from `detection/taxonomy.json`
+    into `BIOCLIP_SPECS` so Stage 2 actively recognizes 120-500+ species instead
+    of only the 29 core tuples.
+    """
+    specs: List[BioSpeciesSpec] = list(BIOCLIP_SPECS)
+    seen_disp = {s.display_class.strip().lower() for s in specs}
+    tax_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "taxonomy.json")
+    if os.path.isfile(tax_path):
+        try:
+            with open(tax_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            for row in data.get("classes", []):
+                if row.get("category") != "Marine Life":
+                    continue
+                disp = str(row.get("display_class") or "").strip()
+                sci = str(row.get("scientific_name") or "").strip()
+                slug = str(row.get("slug") or "").strip().lower()
+                if not disp or not sci or disp.lower() in seen_disp:
+                    continue
+                seen_disp.add(disp.lower())
+                fam_slug = _infer_family_slug(slug, disp)
+                is_mega = fam_slug in {"shark", "whale_shark", "whale", "orca", "dolphin", "sea_lion", "manatee", "ray"}
+                specs.append(
+                    BioSpeciesSpec(
+                        key=slug,
+                        display_class=disp,
+                        slug=fam_slug,
+                        scientific_name=sci,
+                        category="Marine Life",
+                        common_aliases=(disp.lower(), f"{disp.lower()} underwater"),
+                        is_megafauna=is_mega,
+                    )
+                )
+        except Exception as exc:
+            logger.warning("Failed to expand BioCLIP specs from taxonomy.json: %s", exc)
+    return tuple(specs)
+
+
+BIOCLIP_SPECS = _load_expanded_bioclip_specs()
+
 
 def _extract_crop_pair(img_rgb: np.ndarray, det: Dict[str, Any]) -> Tuple[Image.Image, Optional[Image.Image]]:
     """
@@ -485,39 +614,94 @@ class MarineSpeciesClassifier:
                 self.siglip_logit_scale = 20.0
             self.siglip_model = model
             self.siglip_preprocess = preprocess
+            self._siglip_tokenizer = tokenizer
+            self._siglip_id = siglip_id
+            # Pre-load/cache 48 Visual Traits & 200+ Ocean Atlas embeddings for <2ms OOD RAG discovery
+            try:
+                from detection.visual_traits import ensure_trait_embeddings
+                from rag.ocean_atlas import get_ocean_atlas
+                ensure_trait_embeddings(model, tokenizer, self.device, model_id=siglip_id)
+                get_ocean_atlas().ensure_clip_embeddings(model, tokenizer, self.device, model_id=siglip_id)
+            except Exception as _atlas_exc:
+                logger.debug("Ocean Atlas / Trait cache init deferred: %s", _atlas_exc)
             logger.info("Loaded Gate-A (%s) on %s", self.gate_short_name, self.device)
         except Exception as exc:
             logger.warning("Gate-A (%s) failed to load (%s); domain gate unavailable.", siglip_id, exc)
 
-        # 2) Load BioCLIP (TreeOfLife-10M Marine Biology Specialist)
+        # 2) Load BioCLIP (prefers BioCLIP 2 TreeOfLife-200M if configured/cached, else BioCLIP 1 TreeOfLife-10M)
         if getattr(config, "ENABLE_BIOCLIP", True):
             bio_id = getattr(config, "BIOCLIP_MODEL_ID", "hf-hub:imageomics/bioclip")
+            self.bioclip_tag = "BioCLIP-2" if "bioclip-2" in bio_id.lower() else "BioCLIP"
             try:
                 bmodel, _, bpreprocess = open_clip.create_model_and_transforms(bio_id)
                 btokenizer = open_clip.get_tokenizer(bio_id)
                 bmodel = bmodel.to(self.device).eval()
 
-                bio_protos: List[torch.Tensor] = []
-                with torch.no_grad():
-                    for spec in BIOCLIP_SPECS:
-                        prompts = [
-                            f"a photo of {spec.scientific_name}",
-                            f"a photo of {spec.scientific_name} ({spec.display_class})",
-                        ]
-                        for alias in spec.common_aliases:
-                            prompts.append(f"an underwater photo of {alias}, {spec.scientific_name}")
-                        toks = btokenizer(prompts).to(self.device)
-                        feats = bmodel.encode_text(toks)
-                        feats = feats / feats.norm(dim=-1, keepdim=True).clamp(min=1e-6)
-                        mean_feat = feats.mean(dim=0)
-                        mean_feat = mean_feat / mean_feat.norm().clamp(min=1e-6)
-                        bio_protos.append(mean_feat)
-                self.bioclip_text_feats = torch.stack(bio_protos, dim=0)  # [S, D]
                 self.bioclip_model = bmodel
                 self.bioclip_preprocess = bpreprocess
-                logger.info("Loaded BioCLIP Marine Species Specialist: %s on %s", bio_id, self.device)
+                self._btokenizer = btokenizer
+                self._bio_id = bio_id
+                self._build_or_load_bioclip_prototypes()
+                logger.info(
+                    "Loaded %s Marine Species Specialist (%d active species): %s on %s",
+                    self.bioclip_tag,
+                    len(BIOCLIP_SPECS),
+                    bio_id,
+                    self.device,
+                )
             except Exception as exc:
-                logger.warning("BioCLIP failed to load (%s); using SigLIP-2 wildlife labels.", exc)
+                logger.warning("%s failed to load (%s); using Gate-A wildlife labels.", self.bioclip_tag, exc)
+
+    def _taxonomy_cache_hash(self) -> str:
+        sig = f"{getattr(self, '_bio_id', '')}|{len(BIOCLIP_SPECS)}|" + ",".join(s.key for s in BIOCLIP_SPECS)
+        return hashlib.sha256(sig.encode("utf-8")).hexdigest()[:16]
+
+    def _build_or_load_bioclip_prototypes(self, force_rebuild: bool = False) -> None:
+        """Encode 120-500+ species prototypes once and cache to disk for <15 ms startup."""
+        if self.bioclip_model is None:
+            return
+        cache_path = os.path.join(config.CHECKPOINT_DIR, "taxonomy_prototypes.pt")
+        cur_hash = self._taxonomy_cache_hash()
+        if not force_rebuild and os.path.isfile(cache_path):
+            try:
+                blob = torch.load(cache_path, map_location=self.device, weights_only=True)
+                if isinstance(blob, dict) and blob.get("hash") == cur_hash and blob.get("feats") is not None:
+                    feats = blob["feats"].to(self.device)
+                    if feats.shape[0] == len(BIOCLIP_SPECS):
+                        self.bioclip_text_feats = feats
+                        logger.info("Loaded %d cached BioCLIP prototypes from disk (<15ms)", len(BIOCLIP_SPECS))
+                        return
+            except Exception:
+                pass
+
+        bio_protos: List[torch.Tensor] = []
+        with torch.no_grad():
+            for spec in BIOCLIP_SPECS:
+                prompts = [
+                    f"a photo of {spec.scientific_name}",
+                    f"a photo of {spec.scientific_name} ({spec.display_class})",
+                ]
+                for alias in spec.common_aliases:
+                    prompts.append(f"an underwater photo of {alias}, {spec.scientific_name}")
+                toks = self._btokenizer(prompts).to(self.device)
+                feats = self.bioclip_model.encode_text(toks)
+                feats = feats / feats.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+                mean_feat = feats.mean(dim=0)
+                mean_feat = mean_feat / mean_feat.norm().clamp(min=1e-6)
+                bio_protos.append(mean_feat)
+        stacked = torch.stack(bio_protos, dim=0)
+        self.bioclip_text_feats = stacked
+        try:
+            torch.save({"hash": cur_hash, "feats": stacked.detach().cpu()}, cache_path)
+        except Exception:
+            pass
+
+    def reload_taxonomy_prototypes(self) -> int:
+        """Hot-reload taxonomy.json into active BioCLIP prototypes without server restart."""
+        global BIOCLIP_SPECS
+        BIOCLIP_SPECS = _load_expanded_bioclip_specs()
+        self._build_or_load_bioclip_prototypes(force_rebuild=True)
+        return len(BIOCLIP_SPECS)
 
     @property
     def is_ready(self) -> bool:
@@ -529,7 +713,7 @@ class MarineSpeciesClassifier:
         if self.siglip_model is not None:
             parts.append(self.gate_short_name)
         if self.bioclip_model is not None:
-            parts.append("BioCLIP")
+            parts.append(getattr(self, "bioclip_tag", "BioCLIP"))
         return "+".join(parts) if parts else "none"
 
     def _encode_batch(
@@ -766,7 +950,22 @@ class MarineSpeciesClassifier:
         if not pending_indices:
             return [d for d in verified_out if d is not None]
 
-        crop_pairs = [_extract_crop_pair(img_rgb, proposals[i]) for i in pending_indices]
+        # Smart Dual-Crop Gating: on CPU with dense schools (>6 boxes), build the 2nd
+        # mask-focused crop ONLY for the top-4 largest/foreground boxes (~50% faster ViT!).
+        is_cpu = getattr(self.device, "type", "cpu") == "cpu"
+        dual_allowed: set = set(range(len(pending_indices)))
+        if is_cpu and len(pending_indices) > 6:
+            areas = []
+            for li, oi in enumerate(pending_indices):
+                b = proposals[oi].get("bbox", [0, 0, 0, 0])
+                areas.append(((float(b[2]) - float(b[0])) * (float(b[3]) - float(b[1])), li))
+            areas.sort(reverse=True)
+            dual_allowed = {li for _, li in areas[:4]}
+
+        crop_pairs = []
+        for li, oi in enumerate(pending_indices):
+            ctx_im, foc_im = _extract_crop_pair(img_rgb, proposals[oi])
+            crop_pairs.append((ctx_im, foc_im if li in dual_allowed else None))
 
         # ── GATE A: Domain & Distractor Gate (DFN-CLIP or SigLIP-2) ──────────
         siglip_img_feats = None
@@ -885,6 +1084,25 @@ class MarineSpeciesClassifier:
                 self._cache_reject(track_cache, prop)
                 continue
 
+            # 2a) User-typed Custom Open-Vocabulary Prompt Match (unmapped novel target):
+            # If user explicitly prompted a custom object (e.g. 'sunken anchor', 'treasure chest')
+            # and Gate-A confirmed it is NOT bare water/rock/kelp, preserve their custom target!
+            if (
+                prop.get("custom_prompt_match")
+                and prop.get("custom_unmapped")
+                and det_conf >= 0.20
+                and (best_fg_sim - best_dist_sim) >= -0.015
+            ):
+                gate_decisions[local_i] = {
+                    "display_class": str(prop.get("display_class") or prop.get("raw_class") or "Custom Target"),
+                    "class": str(prop.get("class") or "custom_target"),
+                    "category": str(prop.get("category") or "Object"),
+                    "scientific_name": None,
+                    "confidence": round(min(0.95, max(0.32, det_conf * 1.15)), 4),
+                    "classifier_source": "custom_open_vocab",
+                }
+                continue
+
             # 2) Maritime Ops / Non-Biological Target -> verified directly by DFN-CLIP / SigLIP-2
             raw_low = str(prop.get("raw_class", "")).lower().strip()
             # Preserve high-confidence silhouetted scuba divers (often near edge/camera rig)
@@ -955,6 +1173,70 @@ class MarineSpeciesClassifier:
                     "_bio_emb": None,
                 }
                 continue
+
+            # 2b) Open-World Pass-Through for YOLOE-PF (4,585 built-in classes):
+            # Preserve valid non-biological submerged objects (anchor, tire, bottle, camera, buoy, etc.)
+            raw_pf = str(prop.get("raw_class", "")).lower().strip()
+            if prop.get("source") == "yoloe_pf_seg" and det_conf >= 0.40 and raw_pf in _OPEN_WORLD_PF_ALLOWLIST:
+                ow_disp, ow_slug, ow_cat = _OPEN_WORLD_PF_ALLOWLIST[raw_pf]
+                gate_decisions[local_i] = {
+                    "display_class": ow_disp,
+                    "class": ow_slug,
+                    "category": ow_cat,
+                    "scientific_name": None,
+                    "confidence": round(min(0.95, max(0.35, det_conf * 0.92)), 4),
+                    "classifier_source": "open_world_pf_passthrough",
+                }
+                continue
+
+            # 2c) Boundless OOD Novelty & Unmapped Open-World RAG Discovery (< 3 ms, 0 extra ViT cost!):
+            # Only trigger BEFORE Gate-B BioCLIP for genuinely unmapped PF-4585 candidates OR
+            # when Gate-A is truly flat across all 72 known classes (never bypass BioCLIP on interactive ROI probes!).
+            dist_margin = float(best_fg_sim - best_dist_sim)
+            is_open_world_cand = bool(prop.get("open_world_candidate"))
+            is_interactive_probe = prop.get("source") == "interactive_roi_probe"
+            ood_low_certainty = (
+                not is_interactive_probe
+                and best_fg_sm < 0.11
+                and best_fg_sim < 0.245
+                and dist_margin >= 0.028
+                and det_conf >= 0.42
+            )
+            if (
+                getattr(config, "ENABLE_OOD_RAG_DISCOVERY", True)
+                and siglip_img_feats is not None
+                and ((is_open_world_cand and det_conf >= 0.34 and dist_margin >= 0.015) or ood_low_certainty)
+            ):
+                from detection.rag_discovery import resolve_unknown_crop_via_rag
+                emb_np = siglip_img_feats[local_i].detach().cpu().numpy()
+                rag_res = resolve_unknown_crop_via_rag(
+                    dfn_emb=emb_np,
+                    pf_raw_label=str(prop.get("pf_raw_label") or prop.get("raw_class") or ""),
+                    estimated_size_m=prop.get("estimated_size_m"),
+                    stage1_prior=float(prop.get("stage1_prior", det_conf)),
+                    allow_worms_net=False,
+                )
+                if rag_res and (rag_res.get("resolved") or (is_open_world_cand and det_conf >= 0.42)):
+                    gate_decisions[local_i] = {
+                        "display_class": rag_res["display_class"],
+                        "class": rag_res["class"],
+                        "category": rag_res["category"],
+                        "scientific_name": rag_res.get("scientific_name"),
+                        "confidence": rag_res["confidence"],
+                        "classifier_source": rag_res.get("discovery_mode", "ocean_atlas_rag"),
+                        "rag_discovery": True,
+                        "discovery_mode": rag_res.get("discovery_mode"),
+                        "lineage": rag_res.get("lineage"),
+                        "aphia_id": rag_res.get("aphia_id"),
+                        "matched_traits": rag_res.get("matched_traits", []),
+                        "atlas_candidates": rag_res.get("atlas_candidates", []),
+                        "atlas_guidance": rag_res.get("atlas_guidance", ""),
+                        "hazard_profile": rag_res.get("hazard_profile"),
+                        "iucn_status": rag_res.get("iucn_status", "N/A"),
+                        "_dfn_emb": emb_np if return_embeddings else None,
+                        "_bio_emb": None,
+                    }
+                    continue
 
             # 3) Marine Wildlife -> route to BioCLIP (or accept SigLIP-2 directly if BioCLIP disabled)
             if self.bioclip_model is not None and self.bioclip_text_feats is not None:
@@ -1164,6 +1446,13 @@ class MarineSpeciesClassifier:
             item["confidence"] = dec["confidence"]
             item["stage2_score"] = dec.get("stage2_score", dec["confidence"])
             item["classifier_source"] = dec["classifier_source"]
+            for extra_k in (
+                "rag_discovery", "discovery_mode", "lineage", "aphia_id",
+                "matched_traits", "atlas_candidates", "atlas_guidance",
+                "hazard_profile", "iucn_status",
+            ):
+                if dec.get(extra_k) is not None:
+                    item[extra_k] = dec[extra_k]
             if return_embeddings:
                 item["_dfn_emb"] = dec.get("_dfn_emb")
                 item["_bio_emb"] = dec.get("_bio_emb")
@@ -1182,6 +1471,299 @@ class MarineSpeciesClassifier:
                 }
 
         return [d for d in verified_out if d is not None]
+
+    def probe_single_roi(
+        self,
+        img_rgb: np.ndarray,
+        bbox: List[float],
+        *,
+        depth_norm: Optional[np.ndarray] = None,
+        visibility_m: float = 12.0,
+        allow_worms_net: bool = True,
+        is_point_click: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Accurate Interactive Click/Drag 'Probe Anywhere' ROI Engine (< 400 ms on CPU):
+          0. Featureless Water Pre-Check (<1 ms): immediately flags flat empty blue/green
+             water patches before any CLIP hallucination can happen.
+          1. Smart Point-Click Auto-Framing: if the user single-clicked inside a textured
+             subject (e.g. a fish's mid-body) and the small click patch is ambiguous,
+             evaluates a 2.2x context box in the same ViT space and auto-frames the full subject.
+          2. Gate-A Distractor Check: honestly identifies bare water/rock/sand/kelp.
+          3. Proven Stage-2 Joint DFN-CLIP + 122-Species BioCLIP Classification.
+          4. Peak-Gated Open-World Ocean Atlas RAG: only triggers when Ocean Atlas has a
+             razor-sharp visual peak (`top_vis >= 0.275`, `gap >= 0.022`, `softmax >= 0.16`),
+             preventing flat-entropy random deep-sea/industrial hallucinations.
+        """
+        from depth.depth_estimator import estimate_target_geometry
+        from detection.rag_discovery import resolve_unknown_crop_via_rag
+        from detection.visual_traits import extract_visual_traits
+        from rag.ocean_atlas import get_ocean_atlas
+        from rag.worms_client import lookup_worms_taxon
+
+        h, w = img_rgb.shape[:2]
+        active_bbox = [
+            max(0.0, min(float(w - 1), float(bbox[0]))),
+            max(0.0, min(float(h - 1), float(bbox[1]))),
+            max(1.0, min(float(w), float(bbox[2]))),
+            max(1.0, min(float(h), float(bbox[3]))),
+        ]
+        if active_bbox[2] <= active_bbox[0] + 4:
+            active_bbox[2] = min(float(w), active_bbox[0] + 16.0)
+        if active_bbox[3] <= active_bbox[1] + 4:
+            active_bbox[3] = min(float(h), active_bbox[1] + 16.0)
+
+        # 0) Fast OpenCV visual energy check (catches flat open water in < 1 ms!)
+        px1, py1, px2, py2 = [int(round(v)) for v in active_bbox]
+        patch = img_rgb[max(0, py1):max(py1 + 1, py2), max(0, px1):max(px1 + 1, px2)]
+        sobel_mean = 20.0
+        lap_var = 50.0
+        if patch.size > 0:
+            gray = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY)
+            lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            sx = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
+            sy = cv2.Sobel(gray, cv2.CV_64F, 0, 1, ksize=3)
+            sobel_mean = float(np.mean(np.abs(sx) + np.abs(sy)))
+
+        geom = estimate_target_geometry(depth_norm, active_bbox, w, h, visibility_m=visibility_m) if depth_norm is not None else {
+            "distance_m": None, "bearing_deg": 0.0, "depth_zone": "Mid", "estimated_size_m": None
+        }
+
+        if sobel_mean < 6.0 and lap_var < 12.0:
+            return {
+                "resolved": False,
+                "is_background": True,
+                "probe_engine_version": "v9.2",
+                "display_class": "Background (Open Water)",
+                "class": "__background__",
+                "category": "Background",
+                "scientific_name": "Featureless open water column",
+                "lineage": "Environment > Water Column",
+                "confidence": 0.90,
+                "rag_discovery": False,
+                "discovery_mode": "background_gate",
+                "atlas_guidance": "Selected patch is smooth open water with no distinct marine subject. Click directly on an animal or drag a tight box around it.",
+                "matched_traits": [],
+                **geom,
+                "bbox": [round(float(v), 1) for v in active_bbox],
+            }
+
+        prop = {
+            "bbox": list(active_bbox),
+            "confidence": 0.72,
+            "det_confidence": 0.72,
+            "stage1_prior": 0.72,
+            "raw_class": "roi_probe",
+            "source": "interactive_roi_probe",
+        }
+        ctx_im, _ = _extract_crop_pair(img_rgb, prop)
+
+        dfn_emb = None
+        best_dist_spec = None
+        best_dist_sim = -1.0
+        best_fg_sim = -1.0
+        if self.siglip_model is not None and self.siglip_preprocess is not None and self.siglip_text_feats is not None:
+            dist_idxs = [j for j, s in enumerate(SIGLIP_SPECS) if s.bucket == "distractor"]
+            fg_idxs = [j for j, s in enumerate(SIGLIP_SPECS) if s.bucket != "distractor"]
+
+            # 1) If single-click on a textured patch, also batch-check a 2.4x wider context window
+            #    so clicking on the middle flank of an undetected fish frames the whole animal!
+            bw = active_bbox[2] - active_bbox[0]
+            bh = active_bbox[3] - active_bbox[1]
+            area_frac = (bw * bh) / max(1.0, float(w * h))
+            check_expanded = bool(is_point_click and sobel_mean >= 14.0 and area_frac < 0.14)
+            crop_batch = [(ctx_im, None)]
+            exp_bbox = None
+            if check_expanded:
+                cx = 0.5 * (active_bbox[0] + active_bbox[2])
+                cy = 0.5 * (active_bbox[1] + active_bbox[3])
+                ew = min(float(w) * 0.85, max(bw * 2.6, float(w) * 0.36))
+                eh = min(float(h) * 0.85, max(bh * 2.4, float(h) * 0.32))
+                exp_bbox = [
+                    max(0.0, cx - ew * 0.5),
+                    max(0.0, cy - eh * 0.5),
+                    min(float(w), cx + ew * 0.5),
+                    min(float(h), cy + eh * 0.5),
+                ]
+                exp_im, _ = _extract_crop_pair(img_rgb, {"bbox": exp_bbox})
+                crop_batch.append((exp_im, None))
+
+            feats = self._encode_batch(self.siglip_model, self.siglip_preprocess, crop_batch)
+            sims0 = (feats[0] @ self.siglip_text_feats.T).detach().cpu()
+            top_d0 = max(dist_idxs, key=lambda j: float(sims0[j].item()))
+            top_f0 = max(fg_idxs, key=lambda j: float(sims0[j].item()))
+            d_sim0, f_sim0 = float(sims0[top_d0].item()), float(sims0[top_f0].item())
+            margin0 = f_sim0 - d_sim0
+
+            chosen_idx = 0
+            if check_expanded and feats.shape[0] > 1 and (f_sim0 < 0.270 or margin0 < 0.045):
+                sims1 = (feats[1] @ self.siglip_text_feats.T).detach().cpu()
+                top_d1 = max(dist_idxs, key=lambda j: float(sims1[j].item()))
+                top_f1 = max(fg_idxs, key=lambda j: float(sims1[j].item()))
+                d_sim1, f_sim1 = float(sims1[top_d1].item()), float(sims1[top_f1].item())
+                margin1 = f_sim1 - d_sim1
+                if f_sim1 >= 0.270 and margin1 >= 0.055 and margin1 > margin0 + 0.025:
+                    chosen_idx = 1
+                    active_bbox = exp_bbox  # type: ignore[assignment]
+                    prop["bbox"] = list(active_bbox)
+                    geom = estimate_target_geometry(depth_norm, active_bbox, w, h, visibility_m=visibility_m) if depth_norm is not None else geom
+                    top_d0, top_f0, d_sim0, f_sim0 = top_d1, top_f1, d_sim1, f_sim1
+
+            dfn_emb = feats[chosen_idx].detach().cpu().numpy()
+            best_dist_spec = SIGLIP_SPECS[top_d0]
+            best_dist_sim = d_sim0
+            best_fg_sim = f_sim0
+
+        traits_info = extract_visual_traits(dfn_emb, top_k=5)
+        matched_traits = [t["trait"] for t in (traits_info.get("traits") or []) if float(t.get("score", 0.0)) >= 0.22][:4]
+
+        # 2) Honest Background / Terrain detection (stops hallucinating fish on bare rock/water!)
+        if best_dist_spec is not None and best_dist_sim >= best_fg_sim - 0.008:
+            return {
+                "resolved": False,
+                "is_background": True,
+                "probe_engine_version": "v9.2",
+                "display_class": f"Background ({best_dist_spec.display_class})",
+                "class": "__background__",
+                "category": "Background",
+                "scientific_name": "Non-target underwater terrain / water column",
+                "lineage": "Environment > Background",
+                "confidence": round(max(0.50, min(0.95, 0.55 + max(0.0, best_dist_sim - best_fg_sim) * 4.0)), 4),
+                "rag_discovery": False,
+                "discovery_mode": "background_gate",
+                "atlas_guidance": "Clicked patch matches open water, seabed terrain, or kelp rather than a distinct marine subject. Click directly on an animal or drag a tight box around it.",
+                "matched_traits": [],
+                **geom,
+                "bbox": [round(float(v), 1) for v in active_bbox],
+            }
+
+        # 3) Run proven Stage-2 DFN-CLIP + 122-Species BioCLIP consensus on active_bbox
+        verified = self.classify_proposals(img_rgb, [prop], track_cache=None)
+        atlas = get_ocean_atlas()
+
+        if verified:
+            top = verified[0]
+            disp = str(top.get("display_class") or "Target")
+            sci = str(top.get("scientific_name") or "")
+            cat = str(top.get("category") or "Marine Life")
+            conf = float(top.get("confidence") or 0.5)
+            entry = atlas.lookup(disp) or atlas.lookup(str(top.get("class") or ""))
+
+            # Low-signal terrain / sparse water edge guard: reject weak guesses (<40%) when
+            # foreground barely edges out rock/water distractors (eliminates rock -> Batfish/Eel)
+            fg_margin = best_fg_sim - best_dist_sim
+            if (conf < 0.40 and fg_margin < 0.042) or (conf < 0.37 and sobel_mean < 14.0 and fg_margin < 0.055):
+                bg_lbl = best_dist_spec.display_class if best_dist_spec is not None else "Terrain / Water"
+                return {
+                    "resolved": False,
+                    "is_background": True,
+                    "probe_engine_version": "v9.2",
+                    "display_class": f"Background ({bg_lbl})",
+                    "class": "__background__",
+                    "category": "Background",
+                    "scientific_name": "Low-signal seabed terrain / open water",
+                    "lineage": "Environment > Background",
+                    "confidence": 0.72,
+                    "rag_discovery": False,
+                    "discovery_mode": "background_gate",
+                    "atlas_guidance": "No clear marine subject verified in this patch. Click directly on an animal or drag a tight box around the full target.",
+                    "matched_traits": [],
+                    **geom,
+                    "bbox": [round(float(v), 1) for v in active_bbox],
+                }
+
+            # Peak-Gated Open-World Ocean Atlas override: ONLY override closed-set when
+            # Ocean Atlas exhibits a genuinely sharp visual peak (never flat-entropy noise!)
+            if conf < 0.44 and dfn_emb is not None:
+                rag_alt = resolve_unknown_crop_via_rag(
+                    dfn_emb=dfn_emb,
+                    pf_raw_label="",
+                    estimated_size_m=geom.get("estimated_size_m"),
+                    stage1_prior=0.72,
+                    allow_worms_net=allow_worms_net,
+                )
+                top_cand = (rag_alt.get("atlas_candidates") or [{}])[0]
+                top_vis = float(top_cand.get("visual_sim") or 0.0)
+                top_gap = float(top_cand.get("atlas_gap") or 0.0)
+                top_sm = float(top_cand.get("atlas_softmax") or 0.0)
+                if (
+                    rag_alt.get("resolved")
+                    and top_vis >= 0.275
+                    and top_gap >= 0.022
+                    and top_sm >= 0.16
+                    and top_vis > (best_fg_sim + 0.025)
+                ):
+                    return {
+                        **rag_alt,
+                        "is_background": False,
+                        "probe_engine_version": "v9.2",
+                        **geom,
+                        "bbox": [round(float(v), 1) for v in active_bbox],
+                        "matched_traits": matched_traits,
+                    }
+
+            worms = lookup_worms_taxon(sci, allow_network=allow_worms_net) if (cat == "Marine Life" and sci) else None
+            return {
+                "resolved": True,
+                "is_background": False,
+                "probe_engine_version": "v9.2",
+                "display_class": disp,
+                "class": str(top.get("class") or disp.lower().replace(" ", "_")),
+                "category": cat,
+                "scientific_name": (worms or {}).get("valid_name") or sci or (entry or {}).get("scientific_name", ""),
+                "lineage": (worms or {}).get("lineage") or (entry or {}).get("lineage", f"{cat}"),
+                "aphia_id": (worms or {}).get("aphia_id"),
+                "confidence": round(conf, 4),
+                "rag_discovery": bool(top.get("rag_discovery", False)),
+                "discovery_mode": str(top.get("classifier_source") or "dfn_bioclip_verified"),
+                "atlas_guidance": (entry or {}).get("guidance", ""),
+                "matched_traits": matched_traits,
+                "iucn_status": (entry or {}).get("iucn", "N/A"),
+                **geom,
+                "bbox": [round(float(v), 1) for v in active_bbox],
+            }
+
+        # 4) If Stage-2 rejected the ROI, ONLY promote an Ocean Atlas discovery if it has
+        #    a sharp visual peak cleanly beating every background distractor.
+        rag_res = resolve_unknown_crop_via_rag(
+            dfn_emb=dfn_emb,
+            pf_raw_label="",
+            estimated_size_m=geom.get("estimated_size_m"),
+            stage1_prior=0.65,
+            allow_worms_net=allow_worms_net,
+        )
+        top_cand = (rag_res.get("atlas_candidates") or [{}])[0]
+        top_vis = float(top_cand.get("visual_sim") or 0.0)
+        top_gap = float(top_cand.get("atlas_gap") or 0.0)
+        top_sm = float(top_cand.get("atlas_softmax") or 0.0)
+        if not rag_res.get("resolved") or top_vis < 0.270 or top_gap < 0.020 or top_sm < 0.14 or top_vis <= (best_dist_sim + 0.020):
+            bg_name = best_dist_spec.display_class if best_dist_spec is not None else "Seabed / Water"
+            return {
+                "resolved": False,
+                "is_background": True,
+                "probe_engine_version": "v9.2",
+                "display_class": f"Background ({bg_name})",
+                "class": "__background__",
+                "category": "Background",
+                "scientific_name": "Non-target underwater terrain / water column",
+                "lineage": "Environment > Background",
+                "confidence": round(max(0.50, min(0.92, 0.55 + max(0.0, best_dist_sim - top_vis) * 4.0)), 4),
+                "rag_discovery": False,
+                "discovery_mode": "background_gate",
+                "atlas_guidance": "No distinct marine organism or subsea object verified in this patch. Click directly on a subject or drag a tight box around it.",
+                "matched_traits": [],
+                **geom,
+                "bbox": [round(float(v), 1) for v in active_bbox],
+            }
+
+        return {
+            **rag_res,
+            "is_background": False,
+            "probe_engine_version": "v9.2",
+            **geom,
+            "bbox": [round(float(v), 1) for v in active_bbox],
+            "matched_traits": matched_traits,
+        }
 
     @staticmethod
     def _cache_reject(track_cache: Optional[Dict[int, Dict[str, Any]]], prop: Dict[str, Any]) -> None:

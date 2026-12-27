@@ -28,59 +28,72 @@ from detection.contour_extractor import _catmull_rom_closed, _smooth_ellipse_pol
 
 logger = logging.getLogger("JalYOLOE")
 
-# Canonical underwater open-vocabulary prompt list (with explicit distractors)
+# Canonical underwater open-vocabulary prompt list (85+ targets + explicit distractors)
 UNDERWATER_PROMPTS: List[str] = [
-    # Humans / Maritime Ops
-    "scuba diver",
-    "diver",
-    "person",
-    "swimmer",
-    "underwater survey grid",
-    "boat",
-    "submarine",
-    "naval mine",
-    "fishing net",
-    "subsea pipe",
-    "shipwreck",
-    # Marine Mammals (previously missing sea lion / seal / orca / manatee!)
-    "sea lion",
-    "seal",
-    "whale",
-    "humpback whale",
-    "orca",
-    "dolphin",
-    "manatee",
+    # Humans / Subsea Infrastructure / ROVs
+    "scuba diver", "diver", "person", "swimmer",
+    "underwater rov", "autonomous underwater vehicle", "underwater survey grid",
+    "subsea pipe", "subsea cable", "offshore platform piling", "buoy",
+    "boat", "shipwreck",
+    # Maritime Security & UXO
+    "submarine", "naval mine", "torpedo", "unexploded ordnance",
+    # Marine Debris & Submerged Objects
+    "fishing net", "plastic bottle", "submerged tire", "metal can",
+    "ship anchor", "underwater rope", "plastic trash debris", "barrel",
+    # Marine Mammals
+    "sea lion", "seal", "whale", "humpback whale", "blue whale", "orca",
+    "dolphin", "manatee", "dugong",
     # Sharks, Rays & Reptiles
-    "great white shark",
-    "tiger shark",
-    "reef shark",
-    "whale shark",
-    "shark",
-    "sea turtle",
-    "manta ray",
-    "stingray",
-    # Fish & Invertebrates
-    "barracuda",
-    "fish",
-    "remora",
-    "jellyfish",
-    "octopus",
-    "squid",
-    "coral",
-    "crab",
-    "lobster",
-    "starfish",
-    "sea urchin",
-    "moray eel",
+    "great white shark", "tiger shark", "bull shark", "hammerhead shark",
+    "reef shark", "nurse shark", "whale shark", "shark",
+    "manta ray", "eagle ray", "stingray", "sea turtle",
+    # Pelagic, Reef & Venomous Fish
+    "barracuda", "tuna", "trevally", "fish", "remora",
+    "clownfish", "lionfish", "stonefish", "scorpionfish", "parrotfish",
+    "angelfish", "butterflyfish", "grouper", "snapper", "pufferfish",
+    "triggerfish", "seahorse", "flounder", "moray eel", "sea snake",
+    # Invertebrates & Corals
+    "jellyfish", "box jellyfish", "octopus", "cuttlefish", "squid", "nautilus",
+    "crab", "lobster", "shrimp", "starfish", "crown of thorns starfish",
+    "sea urchin", "sea cucumber", "nudibranch", "giant clam",
+    "coral", "bleached coral", "sea anemone", "barrel sponge",
     # Explicit Background Distractors (silently rejected after matching!)
-    "kelp",
-    "seaweed",
-    "underwater rock",
-    "sunlight rays",
-    "water bubbles",
-    "sand seafloor",
-    "dark cast shadow",
+    "kelp", "seaweed", "underwater rock", "sunlight rays",
+    "water bubbles", "sand seafloor", "dark cast shadow",
 ]
+
+_DISTRACTOR_PROMPTS: List[str] = [
+    "kelp", "seaweed", "underwater rock", "sunlight rays",
+    "water bubbles", "sand seafloor", "dark cast shadow",
+]
+
+MISSION_PROMPT_PRESETS: Dict[str, List[str]] = {
+    "all": UNDERWATER_PROMPTS,
+    "reef_ecology": [
+        "scuba diver", "reef shark", "manta ray", "eagle ray", "stingray", "sea turtle",
+        "barracuda", "fish", "clownfish", "lionfish", "stonefish", "scorpionfish",
+        "parrotfish", "angelfish", "butterflyfish", "grouper", "snapper", "pufferfish",
+        "triggerfish", "seahorse", "moray eel", "sea snake", "jellyfish", "octopus",
+        "cuttlefish", "squid", "crab", "lobster", "shrimp", "starfish",
+        "crown of thorns starfish", "sea urchin", "nudibranch", "giant clam",
+        "coral", "bleached coral", "sea anemone", "barrel sponge",
+    ] + _DISTRACTOR_PROMPTS,
+    "subsea_rov_infra": [
+        "scuba diver", "diver", "underwater rov", "autonomous underwater vehicle",
+        "underwater survey grid", "subsea pipe", "subsea cable", "offshore platform piling",
+        "buoy", "shipwreck", "ship anchor", "underwater rope", "boat", "fish",
+    ] + _DISTRACTOR_PROMPTS,
+    "debris_pollution": [
+        "fishing net", "plastic bottle", "submerged tire", "metal can",
+        "ship anchor", "underwater rope", "plastic trash debris", "barrel",
+        "shipwreck", "subsea pipe", "sea turtle", "fish", "crab", "scuba diver",
+    ] + _DISTRACTOR_PROMPTS,
+    "naval_defense": [
+        "scuba diver", "diver", "submarine", "naval mine", "torpedo",
+        "unexploded ordnance", "underwater rov", "autonomous underwater vehicle",
+        "boat", "shipwreck", "buoy", "subsea cable", "great white shark", "shark",
+    ] + _DISTRACTOR_PROMPTS,
+}
 
 DISTRACTOR_SLUG = "__distractor__"
 
@@ -141,6 +154,28 @@ PROMPT_TAXONOMY: Dict[str, Tuple[str, str, str]] = {
     "sea urchin":                       ("Sea Urchin", "echinus", "Marine Life"),
     "sea cucumber":                     ("Sea Cucumber", "holothurian", "Marine Life"),
     # Equipment / Debris / Security / Vessels
+    "underwater rov":                   ("Subsea ROV", "rov", "Equipment"),
+    "autonomous underwater vehicle":    ("Autonomous Underwater Vehicle", "auv", "Equipment"),
+    "subsea cable":                     ("Subsea Fiber / Power Cable", "subsea_cable", "Equipment"),
+    "offshore platform piling":         ("Offshore Platform Piling", "offshore_piling", "Equipment"),
+    "buoy":                             ("Subsurface Buoy", "sensor_buoy", "Equipment"),
+    "plastic bottle":                   ("Plastic Bottle Debris", "trash_plastic_bottle", "Marine Debris"),
+    "submerged tire":                   ("Submerged Tire", "trash_tire", "Marine Debris"),
+    "metal can":                        ("Metal Can / Drum", "trash_can", "Marine Debris"),
+    "barrel":                           ("Metal Can / Drum", "trash_can", "Marine Debris"),
+    "ship anchor":                      ("Ship Anchor", "anchor", "Marine Debris"),
+    "unexploded ordnance":              ("Unexploded Ordnance (UXO)", "uxo_shell", "Security Threat"),
+    "lionfish":                         ("Lionfish", "lionfish", "Marine Life"),
+    "stonefish":                        ("Reef Stonefish", "stonefish", "Marine Life"),
+    "scorpionfish":                     ("Scorpionfish", "scorpionfish", "Marine Life"),
+    "clownfish":                        ("Clownfish", "clownfish", "Marine Life"),
+    "seahorse":                         ("Seahorse", "seahorse", "Marine Life"),
+    "cuttlefish":                       ("Cuttlefish", "cuttlefish", "Marine Life"),
+    "nudibranch":                       ("Nudibranch", "nudibranch", "Marine Life"),
+    "giant clam":                       ("Giant Clam", "giant_clam", "Marine Life"),
+    "bleached coral":                   ("Bleached Coral", "bleached_coral", "Marine Life"),
+    "crown of thorns starfish":         ("Crown-of-Thorns Starfish", "crown_of_thorns", "Marine Life"),
+    "sea snake":                        ("Banded Sea Krait", "sea_snake", "Marine Life"),
     "underwater survey quadrat frame":  ("Survey Grid", "equipment", "Equipment"),
     "underwater survey grid":           ("Survey Grid", "equipment", "Equipment"),
     "grid":                             ("Survey Grid", "equipment", "Equipment"),
@@ -278,7 +313,45 @@ class YOLOEMaritimeSegmenter:
         self.imgsz = imgsz
         self.model = None
         self.is_prompt_free = "-pf" in os.path.basename(weights).lower()
+        self._active_prompt_sig: str = ""
+        self._custom_prompts_set: set = set()
         self._init_model()
+
+    def set_dynamic_prompts(
+        self,
+        *,
+        preset: str = "all",
+        custom_prompts: Optional[List[str]] = None,
+    ) -> List[str]:
+        """
+        Dynamically switch YOLOE open-vocabulary classes to a Mission Preset and/or
+        user-typed custom targets (e.g. 'sunken anchor', 'yellow ROV', 'seahorse').
+        Cached by prompt signature so unchanged calls are O(1).
+        """
+        if self.model is None or self.is_prompt_free:
+            return []
+        base = list(MISSION_PROMPT_PRESETS.get((preset or "all").strip().lower(), UNDERWATER_PROMPTS))
+        extras = [p.strip().lower() for p in (custom_prompts or []) if p and p.strip()]
+        self._custom_prompts_set = set(extras)
+        merged: List[str] = []
+        seen = set()
+        for p in extras + base:
+            if p not in seen:
+                seen.add(p)
+                merged.append(p)
+        sig = "|".join(merged)
+        if sig == self._active_prompt_sig:
+            return merged
+        try:
+            try:
+                self.model.set_classes(merged, self.model.get_text_pe(merged))
+            except TypeError:
+                self.model.set_classes(merged)
+            self._active_prompt_sig = sig
+            logger.info("Updated YOLOE dynamic prompts: preset=%s, custom=%d, total=%d", preset, len(extras), len(merged))
+        except Exception as exc:
+            logger.warning("Dynamic YOLOE prompt update failed (%s)", exc)
+        return merged
 
     def _init_model(self) -> None:
         from ultralytics import YOLOE
@@ -290,6 +363,7 @@ class YOLOEMaritimeSegmenter:
                     m.set_classes(UNDERWATER_PROMPTS, m.get_text_pe(UNDERWATER_PROMPTS))
                 except TypeError:
                     m.set_classes(UNDERWATER_PROMPTS)
+                self._active_prompt_sig = "|".join(UNDERWATER_PROMPTS)
             self.model = m
             logger.info("Loaded YOLOE open-vocab segmenter: %s (prompt_free=%s)", self.weights, self.is_prompt_free)
         except Exception as exc:
@@ -336,10 +410,18 @@ class YOLOEMaritimeSegmenter:
             cls_id = int(boxes.cls[i].item())
             raw_label = str(names.get(cls_id, "")).strip()
             mapped = _map_yoloe_label(raw_label)
+            is_custom_match = raw_label.lower() in self._custom_prompts_set
+            custom_unmapped = False
             if mapped is None:
-                continue
-
-            disp_cls, slug, category = mapped
+                if is_custom_match:
+                    disp_cls = raw_label.title()
+                    slug = raw_label.lower().replace(" ", "_")
+                    category = "Object"
+                    custom_unmapped = True
+                else:
+                    continue
+            else:
+                disp_cls, slug, category = mapped
             # Explicitly drop matched background distractors (kelp, rock, bubbles, sunlight)
             if slug == DISTRACTOR_SLUG:
                 continue
@@ -384,7 +466,9 @@ class YOLOEMaritimeSegmenter:
                     round(max(0.0, min(1.0, ((x1 + x2) * 0.5) / img_w)), 4),
                     round(max(0.0, min(1.0, ((y1 + y2) * 0.5) / img_h)), 4),
                 ],
-                "source": "yoloe_seg",
+                "source": "yoloe_custom_prompt" if is_custom_match else "yoloe_seg",
+                "custom_prompt_match": is_custom_match,
+                "custom_unmapped": custom_unmapped,
                 "mask_source": mask_source,
             })
 
@@ -452,16 +536,19 @@ class YOLOEPromptFreeProposer:
             if area_ratio < 0.0012 or area_ratio > 0.98:
                 continue
 
-            # Map if known, else mark as tentative foreground subject for Stage 2 classifier
+            # Map if known, else preserve exact 4,585-class open-world PF semantic label
+            # for Stage-2 Helmholtz OOD + Zero-Shot Cross-Modal Ocean Atlas RAG Discovery!
             mapped = _map_yoloe_label(raw_label)
+            open_world_cand = False
             if mapped is not None:
                 disp_cls, slug, category = mapped
                 if slug == DISTRACTOR_SLUG:
                     continue
             else:
-                disp_cls = "Marine Fauna"
-                slug = "marine_fauna"
-                category = "Marine Life"
+                open_world_cand = True
+                disp_cls = raw_label.replace("_", " ").strip().title() or "Open-World Contact"
+                slug = raw_label.lower().strip().replace(" ", "_") or "open_world_contact"
+                category = "Object"
 
             bbox = [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)]
             poly = None
@@ -480,6 +567,8 @@ class YOLOEPromptFreeProposer:
                 "class": slug,
                 "display_class": disp_cls,
                 "raw_class": raw_label,
+                "pf_raw_label": raw_label,
+                "open_world_candidate": open_world_cand,
                 "category": category,
                 "confidence": round(conf, 4),
                 "det_confidence": round(conf, 4),

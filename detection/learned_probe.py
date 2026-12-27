@@ -50,6 +50,11 @@ class LoadedMarineProbe:
     def __init__(self, ckpt_path: str, spec_slugs: List[str], device: torch.device):
         ckpt = torch.load(ckpt_path, map_location=device, weights_only=True)
         class_names: List[str] = list(ckpt["class_names"])
+        if len(class_names) < 6:
+            raise ValueError(
+                f"Probe at {ckpt_path} only covers {len(class_names)} classes ({class_names}); "
+                "need >=6 classes to avoid biasing unrelated species."
+            )
         in_dim = int(ckpt["in_dim"])
         hidden_dim = int(ckpt.get("hidden_dim", 256))
         scale = float(ckpt.get("scale", 16.0))
