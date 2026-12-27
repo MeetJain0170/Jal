@@ -21,7 +21,16 @@ async function parseJSON(res) {
   return data;
 }
 
-async function dataUrlToFile(dataUrl, filename = 'enhanced.png') {
+export async function dataUrlToFile(dataUrl, filename = 'enhanced.png') {
+  if (typeof dataUrl === 'string' && dataUrl.startsWith('data:')) {
+    const [header, b64] = dataUrl.split(',', 2);
+    const mimeMatch = header.match(/data:([^;]+)/);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+    const binStr = atob(b64);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+    return new File([bytes], filename, { type: mime });
+  }
   const res = await fetch(dataUrl);
   const blob = await res.blob();
   return new File([blob], filename, { type: blob.type || 'image/png' });
@@ -42,9 +51,11 @@ export async function enhance(file, signal = undefined) {
   return parseJSON(r);
 }
 
-export async function detect(inferenceFile, originalFile = null, signal = undefined) {
+export async function detect(inferenceFile, originalFile = null, signal = undefined, opts = {}) {
   const f = makeFormData(inferenceFile);
   if (originalFile) f.append('original', originalFile);
+  if (opts?.promptPreset) f.append('prompt_preset', opts.promptPreset);
+  if (opts?.customPrompts) f.append('custom_prompts', opts.customPrompts);
   const r = await fetch(`${BASE}/api/detect`, { method: 'POST', body: f, signal });
   return parseJSON(r);
 }
@@ -114,6 +125,61 @@ export async function askRagSurvey(question) {
   return parseJSON(r);
 }
 
+export async function saveEvaluationReportAPI(payload) {
+  const r = await fetch(`${BASE}/api/reports/save`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJSON(r);
+}
+
+export async function fetchEvaluationReports(limit = 50) {
+  const r = await fetch(`${BASE}/api/reports?limit=${encodeURIComponent(limit)}`);
+  return parseJSON(r);
+}
+
+export async function fetchV8Capabilities() {
+  const r = await fetch(`${BASE}/api/v8/capabilities`);
+  return parseJSON(r);
+}
+
+export async function runVisualSearch(image_b64, exclude_report_id = null) {
+  const r = await fetch(`${BASE}/api/visual-search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image_b64, exclude_report_id }),
+  });
+  return parseJSON(r);
+}
+
+export async function runAgentZoomRecheck(image_b64, bbox) {
+  const r = await fetch(`${BASE}/api/agent/zoom-recheck`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image_b64, bbox }),
+  });
+  return parseJSON(r);
+}
+
+export async function addClassToTaxonomyAPI(payload) {
+  const r = await fetch(`${BASE}/api/taxonomy/add`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJSON(r);
+}
+
+export async function runOpenWorldCropID(image_b64, bbox) {
+  const r = await fetch(`${BASE}/api/agent/open-world-id`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image_b64, bbox }),
+  });
+  return parseJSON(r);
+}
+
 export async function fetchVideoSamples() {
   const r = await fetch(`${BASE}/api/video/samples`);
   return parseJSON(r);
@@ -154,24 +220,52 @@ export async function sendLiveVideoFrame(blob, sessionId, signal = undefined) {
   return parseJSON(r);
 }
 
-/**
- * Full 4-stage pipeline:
- * 1. Enhancement runs first so the interactive Before/After stage appears immediately.
- * 2. Detection (on enhanced output), Depth, and Water Optics run in parallel.
- * Supports AbortSignal so dropping a new file immediately cancels stale requests.
- */
-export async function analyzeAll(file, { signal, onEnhance, onDetect, onDepth, onWater, onError } = {}) {
-  try {
-    const wrap = (promise, cb, stage) =>
-      promise
-        .then(data => {
-          if (!signal?.aborted && cb) cb(data);
-        })
-        .catch(err => {
-          if (err?.name === 'AbortError' || signal?.aborted) return;
-          if (onError) onError(err, stage);
-        });
+export async function analyzeScene(inferenceFile, originalFile = null, signal = undefined, opts = {}) {
+  const f = makeFormData(inferenceFile);
+  if (originalFile) f.append('original', originalFile);
+  if (opts?.promptPreset) f.append('prompt_preset', opts.promptPreset);
+  if (opts?.customPrompts) f.append('custom_prompts', opts.customPrompts);
+  const r = await fetch(`${BASE}/api/analyze-scene`, { method: 'POST', body: f, signal });
+  return parseJSON(r);
+}
 
+export async function probeROIAPI(image_b64, bbox, visibility_m = 12.0, is_point_click = false) {
+  const r = await fetch(`${BASE}/api/probe-roi`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image_b64, bbox, visibility_m, is_point_click }),
+  });
+  return parseJSON(r);
+}
+
+export async function exportCoTAPI(payload) {
+  const r = await fetch(`${BASE}/api/export/cot`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJSON(r);
+}
+
+export async function exportDarwinCoreBlob(payload) {
+  const r = await fetch(`${BASE}/api/export/darwin-core`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.blob();
+}
+
+/**
+ * Full v9 SLA-optimized pipeline:
+ * 1. Sub-second Enhancement runs first so Before/After stage appears immediately (<1s).
+ * 2. Unified `/api/analyze-scene` runs Water Optics + Shared 1-Pass Guided Depth +
+ *    Boundless Open-World Detection (with 3D metric distance & sizing) + 3-Axis Threat
+ *    with ZERO CPU thread thrashing!
+ */
+export async function analyzeAll(file, { signal, promptPreset, customPrompts, onEnhance, onDetect, onDepth, onWater, onError } = {}) {
+  try {
     const enhanceData = await enhance(file, signal);
     if (signal?.aborted) return;
     try {
@@ -180,7 +274,6 @@ export async function analyzeAll(file, { signal, onEnhance, onDetect, onDepth, o
       console.warn('[ui] onEnhance render error', e);
     }
 
-    // 2. Run YOLOE-11-Seg / Detection on the single auto-evaluated best restored image.
     let inferenceFile = file;
     const detectSourceUrl = enhanceData?.enhanced_image || enhanceData?.enhanced_image_opencv || enhanceData?.enhanced_image_hybrid;
     if (detectSourceUrl) {
@@ -195,8 +288,25 @@ export async function analyzeAll(file, { signal, onEnhance, onDetect, onDepth, o
     }
     if (signal?.aborted) return;
 
+    const scene = await analyzeScene(inferenceFile, file, signal, { promptPreset, customPrompts });
+    if (signal?.aborted) return;
+    if (scene?.success && scene.detect && scene.depth && scene.water) {
+      if (onWater) onWater(scene.water);
+      if (onDepth) onDepth(scene.depth);
+      if (onDetect) onDetect(scene.detect);
+      return;
+    }
+
+    // Graceful fallback if an older backend doesn't have /api/analyze-scene
+    const wrap = (promise, cb, stage) =>
+      promise
+        .then(data => { if (!signal?.aborted && cb) cb(data); })
+        .catch(err => {
+          if (err?.name === 'AbortError' || signal?.aborted) return;
+          if (onError) onError(err, stage);
+        });
     await Promise.all([
-      wrap(detect(inferenceFile, file, signal), onDetect, 'detect'),
+      wrap(detect(inferenceFile, file, signal, { promptPreset, customPrompts }), onDetect, 'detect'),
       wrap(depth(inferenceFile, signal), onDepth, 'depth'),
       wrap(analyzeWater(file, signal), onWater, 'water'),
     ]);

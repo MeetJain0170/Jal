@@ -20,7 +20,7 @@ import {
   sendLiveVideoFrame,
   generateAgentBrief,
   dispatchN8nWebhook,
-} from './api.js?v=20261225f';
+} from './api.js?v=20261227h';
 
 const $ = id => document.getElementById(id);
 const setText = (id, val) => { const el = $(id); if (el) el.textContent = val ?? '--'; };

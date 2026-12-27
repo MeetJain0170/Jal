@@ -4,6 +4,9 @@
 
 import {
   analyzeAll,
+  analyzeScene,
+  dataUrlToFile,
+  detect,
   enhance,
   fetchStatus,
   fetchSamples,
@@ -15,12 +18,45 @@ import {
   dispatchN8nWebhook,
   submitFeedback,
   askRagSurvey,
-} from './api.js?v=20261226a';
+  saveEvaluationReportAPI,
+  fetchEvaluationReports,
+  fetchV8Capabilities,
+  runVisualSearch,
+  runAgentZoomRecheck,
+  addClassToTaxonomyAPI,
+  probeROIAPI,
+  exportCoTAPI,
+  exportDarwinCoreBlob,
+} from './api.js?v=20261227h';
 
 const $ = id => document.getElementById(id);
 const setText = (id, val) => { const el = $(id); if (el) el.textContent = val ?? '--'; };
 const show = (id, display = 'block') => { const el = $(id); if (el) el.style.display = display; };
 const hide = id => { const el = $(id); if (el) el.style.display = 'none'; };
+const escHtml = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+const safeImgSrc = src => (typeof src === 'string' && (src.startsWith('data:image/') || src.startsWith('/static/') || src.startsWith('blob:'))) ? src : '';
+
+let _lenis = null;
+
+function initLenisSmoothScroll() {
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  if (typeof window.Lenis !== 'function') return;
+  try {
+    _lenis = new window.Lenis({
+      duration: 1.05,
+      easing: t => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
+      smoothWheel: true,
+      touchMultiplier: 1.5,
+    });
+    const raf = time => {
+      if (_lenis) _lenis.raf(time);
+      requestAnimationFrame(raf);
+    };
+    requestAnimationFrame(raf);
+  } catch (_) {
+    _lenis = null;
+  }
+}
 
 /* ═══════════════════════════════════════════════════════════
    TOAST NOTIFICATIONS
@@ -41,18 +77,31 @@ function toast(message, kind = 'info') {
 }
 
 /* ═══════════════════════════════════════════════════════════
-   TABS
+   TABS (Barba-Style View Transitions + Lenis Scroll Reset)
    ═══════════════════════════════════════════════════════════ */
 function switchTab(tabName) {
-  document.querySelectorAll('.tab-btn').forEach(btn => {
-    const active = btn.dataset.tab === tabName;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-selected', String(active));
-  });
-  document.querySelectorAll('.tab-content').forEach(panel => {
-    panel.classList.toggle('active', panel.id === `${tabName}-tab`);
-  });
-  requestAnimationFrame(() => window._syncSegThumbs?.());
+  const apply = () => {
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      const active = btn.dataset.tab === tabName;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    document.querySelectorAll('.tab-content').forEach(panel => {
+      panel.classList.toggle('active', panel.id === `${tabName}-tab`);
+    });
+    if (_lenis) {
+      _lenis.scrollTo(0, { immediate: true });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+    requestAnimationFrame(() => window._syncSegThumbs?.());
+  };
+
+  if (typeof document.startViewTransition === 'function' && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    document.startViewTransition(apply);
+  } else {
+    apply();
+  }
 }
 
 function initTabs() {
@@ -349,6 +398,19 @@ function renderDetectionOverlay() {
     ctx.fillText(label, lx + 7, ly + pillH * 0.5 + 0.5);
     ctx.restore();
   });
+
+  // Draw active ROI Probe targeting reticle if user clicked/dragged a region
+  if (detectState.probeBoxNorm && Array.isArray(detectState.probeBoxNorm)) {
+    const [px1, py1, px2, py2] = detectState.probeBoxNorm;
+    ctx.save();
+    ctx.strokeStyle = '#38d9d9';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(px1 * w, py1 * h, (px2 - px1) * w, (py2 - py1) * h);
+    ctx.fillStyle = 'rgba(56, 217, 217, 0.12)';
+    ctx.fillRect(px1 * w, py1 * h, (px2 - px1) * w, (py2 - py1) * h);
+    ctx.restore();
+  }
 }
 
 function setHoveredDetection(idx) {
@@ -382,8 +444,191 @@ function initDetectionCanvasInteraction() {
     setHoveredDetection(hit);
   });
 
+  async function executeROIProbe(bbox, natW, natH, isPointClick = false) {
+    const b64 = window._lastEnhanced?.enhanced_image;
+    if (!b64) return;
+    detectState.probeBoxNorm = [bbox[0] / natW, bbox[1] / natH, bbox[2] / natW, bbox[3] / natH];
+    renderDetectionOverlay();
+    const card = $('roiProbeCard');
+    if (card) {
+      card.style.display = 'block';
+      card.innerHTML = '<div style="color:var(--accent);font-family:var(--font-mono);font-size:0.75rem;">Probing selected underwater region via DFN-CLIP + 122-Species BioCLIP + Ocean Atlas RAG…</div>';
+    }
+    try {
+      const visM = Number(window._lastWater?.visibility_range_meters || 12.0);
+      const res = await probeROIAPI(b64, bbox, visM, isPointClick);
+      const p = res?.probe;
+      if (!res?.success || !p) throw new Error(res?.error || 'Probe failed');
+      if (Array.isArray(p.bbox) && p.bbox.length >= 4 && natW > 0 && natH > 0) {
+        detectState.probeBoxNorm = [p.bbox[0] / natW, p.bbox[1] / natH, p.bbox[2] / natW, p.bbox[3] / natH];
+        renderDetectionOverlay();
+      }
+      const traitsHtml = (p.matched_traits || []).map(t => `<span class="graph-triple-pill">${escHtml(t)}</span>`).join('');
+      const geomTxt = [
+        p.distance_m != null ? `~${Number(p.distance_m).toFixed(1)}m away` : '',
+        p.estimated_size_m != null ? `~${Number(p.estimated_size_m).toFixed(2)}m size` : '',
+        p.bearing_deg != null ? `${Number(p.bearing_deg) >= 0 ? '+' : ''}${Number(p.bearing_deg).toFixed(0)}°` : '',
+      ].filter(Boolean).join(' · ');
+      const aphiaHtml = p.aphia_id ? ` <span class="iucn-chip">WoRMS #${escHtml(p.aphia_id)}</span>` : '';
+      const promoteBtn = p.is_background
+        ? ''
+        : '<button type="button" class="btn btn-primary btn-sm" id="btnPromoteProbe">Add to Taxonomy</button>';
+      const staleNotice = p.probe_engine_version !== 'v9.2'
+        ? '<div style="margin-bottom:8px;padding:7px 10px;border-radius:7px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#fbbf24;font-size:0.74rem;"><strong>Backend restart required:</strong> Your Flask server is still running an older Python process in RAM. Press <code>Ctrl+C</code> and re-run <code>python api.py</code> in your terminal to load the v9.2 Probe ROI engine.</div>'
+        : '';
+      if (card) {
+        card.innerHTML = `
+          ${staleNotice}
+          <div class="roi-probe-head">
+            <div>
+              <strong style="color:var(--ink-1);font-size:0.9rem;">${escHtml(p.display_class)}</strong>
+              <span class="rag-disc-chip">${escHtml(p.discovery_mode || 'VERIFIED')}</span>${aphiaHtml}
+              <div style="font-size:0.73rem;color:var(--ink-2);margin-top:2px;">
+                <em>${escHtml(p.scientific_name || '')}</em> · ${escHtml(p.lineage || p.category)} · ${Math.round(Number(p.confidence || 0) * 100)}% · ${escHtml(geomTxt)} (${Number(p.processing_time_ms || 0).toFixed(0)} ms)
+              </div>
+            </div>
+            ${promoteBtn}
+          </div>
+          ${p.atlas_guidance ? `<div style="color:var(--ink-2);font-size:0.76rem;line-height:1.45;">${escHtml(p.atlas_guidance)}</div>` : ''}
+          ${traitsHtml ? `<div class="roi-probe-traits">${traitsHtml}</div>` : ''}`;
+        card.querySelector('#btnPromoteProbe')?.addEventListener('click', async () => {
+          const rAdd = await addClassToTaxonomyAPI({
+            display_class: p.display_class,
+            scientific_name: p.scientific_name || '',
+            category: p.category || 'Marine Life',
+          });
+          if (rAdd?.success) {
+            toast(`Promoted '${p.display_class}' into live taxonomy (${rAdd.total_taxonomy_classes} classes)!`, 'ok');
+            loadV8Capabilities();
+          }
+        });
+      }
+    } catch (_) {
+      if (card) card.innerHTML = '<div style="color:var(--danger);font-size:0.76rem;">Could not probe selected ROI.</div>';
+    }
+  }
+
+  let dragStart = null;
+  canvas.addEventListener('mousedown', (e) => {
+    if (!detectState.probeMode) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    dragStart = { nx: (e.clientX - rect.left) / rect.width, ny: (e.clientY - rect.top) / rect.height };
+  });
+
+  canvas.addEventListener('mousemove', (e) => {
+    if (detectState.probeMode && dragStart) {
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      detectState.probeBoxNorm = [
+        Math.min(dragStart.nx, nx), Math.min(dragStart.ny, ny),
+        Math.max(dragStart.nx, nx), Math.max(dragStart.ny, ny),
+      ];
+      renderDetectionOverlay();
+    }
+  });
+
+  canvas.addEventListener('mouseup', async (e) => {
+    if (!detectState.probeMode || !dragStart) return;
+    const img = $('annotatedImg');
+    const rect = canvas.getBoundingClientRect();
+    const start = dragStart;
+    dragStart = null;
+    if (!img || !rect.width || !rect.height) return;
+    const natW = img.naturalWidth || rect.width;
+    const natH = img.naturalHeight || rect.height;
+    const endNx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const endNy = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    const dragW = Math.abs(endNx - start.nx);
+    const dragH = Math.abs(endNy - start.ny);
+
+    let bbox;
+    let isPointClick = false;
+    if (dragW >= 0.03 && dragH >= 0.03) {
+      // User dragged an explicit precision box around the target!
+      bbox = [
+        Math.min(start.nx, endNx) * natW,
+        Math.min(start.ny, endNy) * natH,
+        Math.max(start.nx, endNx) * natW,
+        Math.max(start.ny, endNy) * natH,
+      ];
+    } else {
+      // Single click: snap to clicked existing detection bbox if inside one, else tight 14% box + smart auto-frame
+      let snapped = null;
+      for (let i = detectState.detections.length - 1; i >= 0; i--) {
+        const poly = detectState.detections[i].polygon;
+        if (Array.isArray(poly) && poly.length >= 3 && pointInPolygon(endNx, endNy, poly)) {
+          snapped = detectState.detections[i].bbox;
+          break;
+        }
+      }
+      if (Array.isArray(snapped) && snapped.length >= 4) {
+        bbox = [Number(snapped[0]), Number(snapped[1]), Number(snapped[2]), Number(snapped[3])];
+      } else {
+        isPointClick = true;
+        const cx = endNx * natW;
+        const cy = endNy * natH;
+        const bw = Math.max(56, natW * 0.14);
+        const bh = Math.max(56, natH * 0.14);
+        bbox = [
+          Math.max(0, cx - bw * 0.5),
+          Math.max(0, cy - bh * 0.5),
+          Math.min(natW, cx + bw * 0.5),
+          Math.min(natH, cy + bh * 0.5),
+        ];
+      }
+    }
+    await executeROIProbe(bbox, natW, natH, isPointClick);
+  });
+
   canvas.addEventListener('mouseleave', () => setHoveredDetection(-1));
   window.addEventListener('resize', () => renderDetectionOverlay(), { passive: true });
+}
+
+function renderSonarRadar(detections) {
+  const cvs = $('sonarRangeCanvas');
+  if (!cvs) return;
+  const ctx = cvs.getContext('2d');
+  if (!ctx) return;
+  const w = cvs.width;
+  const h = cvs.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const ox = w * 0.5;
+  const oy = h - 8;
+  const maxR = h - 14;
+  // Concentric range arcs (5m, 10m, 15m) + FOV cone (-36°..+36°)
+  ctx.strokeStyle = 'rgba(56, 217, 217, 0.22)';
+  ctx.lineWidth = 1;
+  [0.35, 0.68, 1.0].forEach(frac => {
+    ctx.beginPath();
+    ctx.arc(ox, oy, maxR * frac, -Math.PI * 0.80, -Math.PI * 0.20);
+    ctx.stroke();
+  });
+  [-36, 0, 36].forEach(deg => {
+    const rad = (-90 + deg) * (Math.PI / 180);
+    ctx.beginPath();
+    ctx.moveTo(ox, oy);
+    ctx.lineTo(ox + Math.cos(rad) * maxR, oy + Math.sin(rad) * maxR);
+    ctx.stroke();
+  });
+  // Plot each detected target by metric range & bearing
+  const maxRangeM = 18.0;
+  (detections || []).forEach(d => {
+    const dist = d.distance_m != null ? Math.min(maxRangeM, Math.max(1.0, Number(d.distance_m))) : 8.0;
+    const bearing = d.bearing_deg != null ? Math.max(-36, Math.min(36, Number(d.bearing_deg))) : 0;
+    const r = (dist / maxRangeM) * maxR;
+    const rad = (-90 + bearing) * (Math.PI / 180);
+    const px = ox + Math.cos(rad) * r;
+    const py = oy + Math.sin(rad) * r;
+    const col = THREAT_COLORS[d.category] || '#38d9d9';
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(px, py, d.category === 'Security Threat' ? 4.2 : 3.0, 0, Math.PI * 2);
+    ctx.fill();
+  });
 }
 
 function applyEnhance(file, data) {
@@ -422,13 +667,49 @@ function applyEnhance(file, data) {
   setText('uiqmScore', fmt(data.uiqm, 3));
   setText('uciqeScore', fmt(data.uciqe, 3));
   setText('epsScore', fmt(data.eps, 3));
-  setText('procTime', data.processing_time != null ? `${fmt(data.processing_time, 2)}s` : '--');
+  if (runMgr.enhanceTimer) { clearInterval(runMgr.enhanceTimer); runMgr.enhanceTimer = null; }
+  const enhElapsed = data.processing_time != null
+    ? Number(data.processing_time)
+    : (runMgr.enhanceT0 ? (performance.now() - runMgr.enhanceT0) / 1000 : null);
+  const enhSec = enhElapsed != null ? `${fmt(enhElapsed, 2)}s` : '--';
+  setText('procTime', enhSec);
+  setText('enhanceTimeTag', enhElapsed != null ? `Enhanced in ${enhSec}` : '--');
+  // Start live detection timer as soon as enhancement hands off to detection
+  runMgr.detectT0 = performance.now();
+  if (runMgr.detectTimer) clearInterval(runMgr.detectTimer);
+  runMgr.detectTimer = setInterval(() => {
+    const s = ((performance.now() - runMgr.detectT0) / 1000).toFixed(1);
+    setText('detectTimeTag', `Detecting ${s}s…`);
+  }, 100);
   setText('activeFileLabel', file.name || 'uploaded_image');
 
   const evalLbl = ev.delta_uiqm != null ? `+${Number(ev.delta_uiqm).toFixed(1)} Clarity Lift` : 'Color & Haze Cleared';
   setText('conClarityVal', data.winner_engine === 'unet_guided' ? 'Neural Restored' : 'Color & Haze Cleared');
   if (ev.delta_uiqm != null && Number(ev.delta_uiqm) > 0) {
     setText('conClarityVal', `${evalLbl}`);
+  }
+
+  // Developer Mode: render all auto-evaluated enhancement candidates (Ancuti vs UIFM Physics vs U-Net)
+  const candBar = $('enhanceCandidatesBar');
+  if (candBar) {
+    const cands = ev.candidates || [];
+    if (cands.length) {
+      candBar.style.display = 'grid';
+      candBar.innerHTML = cands.map(c => {
+        const isWin = c.engine === ev.winner;
+        const lbl = escHtml(c.label || c.engine);
+        return `
+          <div class="cand-pill ${isWin ? 'winner' : ''}">
+            <div class="cand-pill-head">
+              <span>${lbl}</span>
+              <span style="color:${isWin ? 'var(--accent)' : 'var(--ink-3)'};">${isWin ? 'WINNER ' : ''}${Number(c.composite_score || 0).toFixed(3)}</span>
+            </div>
+            <div class="cand-pill-meta">UIQM ${Number(c.uiqm || 0).toFixed(2)} · UCIQE ${Number(c.uciqe || 0).toFixed(3)} · SSIM ${Number(c.ssim || 0).toFixed(3)}</div>
+          </div>`;
+      }).join('');
+    } else {
+      candBar.style.display = 'none';
+    }
   }
 
   window._lastEnhanced = { ...data, _originalFile: file };
@@ -462,9 +743,16 @@ function applyDetect(data) {
     if (img.complete) renderDetectionOverlay();
   }
 
+  if (runMgr.detectTimer) { clearInterval(runMgr.detectTimer); runMgr.detectTimer = null; }
   const isDev = document.body.classList.contains('mode-developer');
   const engineShort = (isDev && data?.detector_engine) ? ` · ${data.detector_engine}` : '';
   setText('detectCountTag', `${detections.length} ${detections.length === 1 ? 'target' : 'targets'}${engineShort}`);
+  const detElapsed = data?.processing_time != null
+    ? Number(data.processing_time)
+    : (runMgr.detectT0 ? (performance.now() - runMgr.detectT0) / 1000 : null);
+  const detSec = detElapsed != null ? `${detElapsed.toFixed(2)}s` : '--';
+  setText('detectTime', detSec);
+  setText('detectTimeTag', detElapsed != null ? `Detected in ${detSec}` : '--');
 
   if (detections.length) {
     const names = [...new Set(detections.map(d => d.display_class || d.class))];
@@ -476,6 +764,16 @@ function applyDetect(data) {
 
   const score = Math.round(data?.threat_score || 0);
   setText('threatScoreVal', String(score));
+
+  // v9 3-Axis Risk Breakdown & Top-Down Polar Sonar Radar
+  const axes = data?.axes || { security: 0, safety: 0, ecological: 0 };
+  setText('axisSecVal', String(Math.round(axes.security || 0)));
+  setText('axisSafVal', String(Math.round(axes.safety || 0)));
+  setText('axisEcoVal', String(Math.round(axes.ecological || 0)));
+  const fSec = $('axisSecFill'); if (fSec) fSec.style.width = `${Math.min(100, axes.security || 0)}%`;
+  const fSaf = $('axisSafFill'); if (fSaf) fSaf.style.width = `${Math.min(100, axes.safety || 0)}%`;
+  const fEco = $('axisEcoFill'); if (fEco) fEco.style.width = `${Math.min(100, axes.ecological || 0)}%`;
+  renderSonarRadar(detections);
 
   const box = $('threatRing');
   const badge = $('alertBadge');
@@ -519,22 +817,59 @@ function applyDetect(data) {
         row.className = 'detect-row';
         row.dataset.index = String(idx);
         const sciHtml = d.scientific_name
-          ? ` <span style="opacity:0.7;font-style:italic;">· ${String(d.scientific_name).replace(/</g, '&lt;')}</span>`
+          ? ` <span style="opacity:0.7;font-style:italic;">· ${escHtml(d.scientific_name)}</span>`
+          : '';
+        const iucn = String(d.iucn_status || '').trim();
+        const iucnHtml = (iucn && iucn !== 'N/A')
+          ? `<span class="iucn-chip ${iucn === 'CR' || iucn === 'EN' ? 'crit' : ''}" title="IUCN Red List Conservation Status">IUCN ${escHtml(iucn)}</span>`
+          : '';
+        const distHtml = d.distance_m != null
+          ? `<span class="iucn-chip" title="Estimated Beer-Lambert range &amp; physical length">~${Number(d.distance_m).toFixed(1)}m${d.estimated_size_m != null ? ` · ${Number(d.estimated_size_m).toFixed(2)}m` : ''}</span>`
+          : '';
+        const ragBadge = d.rag_discovery
+          ? `<span class="rag-disc-chip" title="Resolved via Zero-Shot Cross-Modal Ocean Atlas RAG">RAG-DISCOVERED</span>`
           : '';
         row.innerHTML = `
           <div class="detect-row-top">
             <div>
-              <span class="detect-name">${String(d.display_class || d.class).replace(/</g, '&lt;')}</span>
-              <span class="detect-cat">${String(d.category || 'Object').replace(/</g, '&lt;')}${sciHtml}</span>
+              <span class="detect-name">${escHtml(d.display_class || d.class)}</span>${ragBadge}${iucnHtml}${distHtml}
+              <span class="detect-cat">${escHtml(d.category || 'Object')}${sciHtml}</span>
             </div>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <button type="button" class="btn btn-ghost btn-sm detect-flag-btn" title="Report wrong species label for retraining" style="padding:2px 6px;font-size:0.65rem;">Flag</button>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button type="button" class="btn btn-ghost btn-sm dev-only detect-zoom-btn" title="Agentic Vision Tool: 2x padded crop re-verification via BioCLIP" style="padding:2px 6px;font-size:0.65rem;">Zoom Check</button>
+              <button type="button" class="btn btn-ghost btn-sm detect-flag-btn" title="Report wrong species label for retraining &amp; Reflexion memory" style="padding:2px 6px;font-size:0.65rem;">Flag</button>
               <span class="detect-conf" style="color:${color};">${pct}%</span>
             </div>
           </div>
           <div class="conf-track">
             <div class="conf-fill" style="width:${pct}%;background:${color};"></div>
           </div>`;
+        row.querySelector('.detect-zoom-btn')?.addEventListener('click', async e => {
+          e.stopPropagation();
+          const btn = e.currentTarget;
+          const imgB64 = window._lastEnhanced?.enhanced_image;
+          if (!imgB64 || !Array.isArray(d.bbox)) {
+            toast('Zoom Recheck requires restored frame & bounding box', 'error');
+            return;
+          }
+          btn.disabled = true;
+          btn.textContent = 'Checking…';
+          try {
+            const res = await runAgentZoomRecheck(imgB64, d.bbox);
+            const rc = res?.recheck;
+            if (!res?.success || !rc) throw new Error(res?.error || 'Recheck unavailable');
+            if (rc.rejected_as_distractor) {
+              toast('Zoom Recheck: likely background distractor (recommend flagging)', 'info');
+            } else {
+              toast(`Zoom Recheck: ${rc.display_class} (${Math.round((rc.confidence || 0) * 100)}%)`, 'ok');
+            }
+          } catch (_) {
+            toast('Zoom Recheck failed', 'error');
+          } finally {
+            btn.disabled = false;
+            btn.textContent = 'Zoom Check';
+          }
+        });
         row.querySelector('.detect-flag-btn')?.addEventListener('click', e => {
           e.stopPropagation();
           const existing = row.querySelector('.feedback-popover');
@@ -577,6 +912,16 @@ function applyDetect(data) {
   }
 
   window._lastDetect = data;
+  const ds = $('detectStage');
+  const tp = $('threatPanel');
+  [ds, tp].forEach(el => {
+    if (!el) return;
+    el.classList.remove('panel-reveal');
+    void el.offsetWidth;
+    el.classList.add('panel-reveal');
+    el.closest('.panel')?.setAttribute('aria-busy', 'false');
+  });
+  requestAnimationFrame(() => _lenis?.resize?.());
   maybeAutoBrief();
 }
 
@@ -589,8 +934,13 @@ function applyDepth(data) {
     if (img) {
       img.src = data.depth_map;
       img.style.display = 'block';
+      img.classList.remove('panel-reveal');
+      void img.offsetWidth;
+      img.classList.add('panel-reveal');
+      img.closest('.panel')?.setAttribute('aria-busy', 'false');
     }
   }
+  requestAnimationFrame(() => _lenis?.resize?.());
 
   setText('avgDepth', data?.average_depth != null ? `${(data.average_depth * 100).toFixed(1)}%` : '--');
   setText('depthSourceTag', data?.depth_source === 'fallback' ? 'Heuristic Depth' : 'MiDaS Neural');
@@ -607,6 +957,7 @@ function applyDepth(data) {
     if (bar) bar.style.flex = String(pct);
     setText(lblId, `${z.zone} ${pct}%`);
   });
+  window._lastDepth = data;
   window._lastDepthZones = depthSummary;
 }
 
@@ -641,6 +992,14 @@ function applyWater(data) {
   });
 
   window._lastWater = data;
+  const wp = $('waterPanel');
+  if (wp) {
+    wp.classList.remove('panel-reveal');
+    void wp.offsetWidth;
+    wp.classList.add('panel-reveal');
+    wp.closest('.panel')?.setAttribute('aria-busy', 'false');
+  }
+  requestAnimationFrame(() => _lenis?.resize?.());
   maybeAutoBrief();
 }
 
@@ -650,6 +1009,11 @@ async function runAgentBrief(silent = false) {
   if (!det.success && !water.success) {
     if (!silent) toast('Analyse an image first to generate an AI Mission Brief', 'info');
     return;
+  }
+  const btn = $('btnGenerateBrief');
+  if (btn && !silent) {
+    btn.disabled = true;
+    btn.textContent = 'Refreshing…';
   }
   setText('agentModeTag', 'Synthesizing…');
   try {
@@ -718,15 +1082,70 @@ async function runAgentBrief(silent = false) {
       refs.innerHTML = '';
       (brief.rag_references || []).forEach(r => {
         const pill = document.createElement('span');
-        pill.className = 'module-pill ok';
-        pill.textContent = `${r.category}: ${r.title}`;
+        pill.className = `module-pill ${r.crag_grade === 'correct' ? 'ok' : 'warn'}`;
+        const gradeTxt = r.crag_grade ? ` [${String(r.crag_grade).toUpperCase()}]` : '';
+        pill.textContent = `${r.category}: ${r.title}${gradeTxt}`;
         refs.appendChild(pill);
       });
     }
-    if (!silent) toast('AI Mission Brief generated', 'ok');
+
+    // Developer Mode: populate v8 ReAct Agent Trace, LightRAG Entity Triples & n8n HITL tier
+    const wb = $('devAgentWorkbench');
+    if (wb) {
+      const trace = brief.agent_trace || [];
+      const ragMeta = brief.rag_meta || {};
+      const hitl = brief.hitl_routing || {};
+      if (trace.length || (ragMeta.graph_triples || []).length) {
+        wb.style.display = 'block';
+        const hitlBadge = $('devHitlBadge');
+        if (hitlBadge && hitl.tier) {
+          hitlBadge.textContent = `${hitl.tier}${hitl.requires_human_approval ? ' · APPROVAL REQUIRED' : ''}`;
+          hitlBadge.className = 'hitl-tier-badge' + (hitl.tier.includes('RED') ? ' red' : hitl.tier.includes('YELLOW') ? ' yellow' : '');
+        }
+        const traceList = $('devAgentTraceList');
+        if (traceList) {
+          traceList.innerHTML = trace.map(t => `
+            <div class="agent-trace-row">
+              <span class="agent-trace-step">#${Number(t.step || 0)}</span>
+              <div>
+                <div class="agent-trace-tool">${escHtml(t.tool)} <span style="opacity:0.65;">(${escHtml(t.status)})</span></div>
+                <div class="agent-trace-desc">${escHtml(t.summary)}</div>
+              </div>
+              <span class="agent-trace-ms">${Number(t.latency_ms || 0).toFixed(1)} ms</span>
+            </div>`).join('');
+        }
+        setText(
+          'devCragMeta',
+          `CRAG: ${String(ragMeta.crag_grade || 'ok').toUpperCase()} · ${ragMeta.graph_entities_matched || 0} entities · ${ragMeta.graph_hops || 0} hops`
+        );
+        const triplesEl = $('devGraphTriples');
+        if (triplesEl) {
+          const triples = ragMeta.graph_triples || [];
+          triplesEl.innerHTML = triples.length
+            ? triples.map(tr => `
+                <span class="graph-triple-pill">
+                  <strong>${escHtml(tr.subject)}</strong>
+                  <em>${escHtml(tr.relation)}</em>
+                  ${escHtml(tr.object)}
+                </span>`).join('')
+            : '<span style="color:var(--ink-3);font-size:0.74rem;">No entity triples matched for this frame.</span>';
+        }
+      } else {
+        wb.style.display = 'none';
+      }
+    }
+    if (!silent) toast('AI Mission Brief refreshed', 'ok');
+    autoSaveEvaluationReport();
   } catch (err) {
+    console.warn('[runAgentBrief]', err);
     setText('agentModeTag', 'Error');
-    if (!silent) toast('Could not generate AI Mission Brief', 'error');
+    if (!silent) toast(`Could not generate AI Mission Brief: ${err?.message || 'error'}`, 'error');
+  } finally {
+    const btn = $('btnGenerateBrief');
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Refresh Insights';
+    }
   }
 }
 
@@ -820,14 +1239,40 @@ function handleFile(file) {
   ['detectPending', 'depthPending', 'waterPending', 'threatPending'].forEach(id => show(id, 'flex'));
   ['detectStage', 'depthMapImg', 'agentBriefContent'].forEach(id => hide(id));
   show('agentBriefEmpty', 'block');
+  if (runMgr.enhanceTimer) { clearInterval(runMgr.enhanceTimer); runMgr.enhanceTimer = null; }
+  if (runMgr.detectTimer) { clearInterval(runMgr.detectTimer); runMgr.detectTimer = null; }
+  runMgr.enhanceT0 = performance.now();
+  runMgr.detectT0 = 0;
+  runMgr.enhanceTimer = setInterval(() => {
+    const s = ((performance.now() - runMgr.enhanceT0) / 1000).toFixed(1);
+    setText('enhanceTimeTag', `Enhancing ${s}s…`);
+  }, 100);
   setText('agentModeTag', 'Ready');
+  setText('enhanceTimeTag', 'Enhancing 0.0s…');
+  setText('detectTimeTag', 'Waiting…');
+  setText('procTime', '--');
+  setText('detectTime', '--');
+  setText('detectCountTag', 'Scanning…');
+  setText('turbidityIdxTag', 'Analyzing…');
+  setText('avgDepth', '--');
+  setText('dzNearPct', 'Near');
+  setText('dzMidPct', 'Mid');
+  setText('dzFarPct', 'Far');
+  ['dzNear', 'dzMid', 'dzFar'].forEach((id, idx) => {
+    const b = $(id);
+    if (b) b.style.flex = idx === 1 ? '34' : '33';
+  });
   setText('activeFileLabel', file.name || 'uploaded_image');
   detectState.detections = [];
   detectState.hoveredIndex = -1;
   window._lastDetect = null;
+  window._lastDepth = null;
+  window._lastDepthZones = [];
   window._lastWater = null;
   window._lastBrief = null;
   ['waterPanel', 'threatPanel'].forEach(id => hide(id));
+  $('resultsSection')?.querySelectorAll('.panel').forEach(p => p.setAttribute('aria-busy', 'true'));
+  requestAnimationFrame(() => _lenis?.resize?.());
 
   let remainingStages = 3;
   const markStageDone = () => {
@@ -839,6 +1284,8 @@ function handleFile(file) {
 
   analyzeAll(file, {
     signal,
+    promptPreset: $('promptPresetSelect')?.value || 'all',
+    customPrompts: $('customPromptInput')?.value?.trim() || '',
     onEnhance: data => {
       if (myToken !== runMgr.imageRunToken || signal.aborted) return;
       applyEnhance(file, data);
@@ -1194,6 +1641,199 @@ async function downloadComparisonCard() {
   }
 }
 
+function buildEvaluationReport() {
+  const enh = window._lastEnhanced || {};
+  const det = window._lastDetect || {};
+  const dep = window._lastDepth || {};
+  const zones = window._lastDepthZones || [];
+  const water = window._lastWater || {};
+  const brief = window._lastBrief || {};
+
+  const filename = enh._originalFile?.name || $('activeFileLabel')?.textContent || 'frame';
+  const ts = new Date().toISOString();
+  const dets = det.detections || [];
+  const att = water.attenuation || {};
+  const zoneStr = zones.length
+    ? zones.map(z => `${z.zone} ${z.pct}%`).join(' | ')
+    : '--';
+
+  const lines = [
+    `# JalDrishti Evaluation Report — ${filename}`,
+    `- **Timestamp:** ${ts}`,
+    `- **Resolution:** ${enh.size || '--'} | **Enhancement Engine:** ${enh.winner_label || enh.winner_engine || '--'} (${enh.processing_time ?? '--'}s)`,
+    `- **Restoration Metrics:** PSNR ${enh.psnr != null ? Number(enh.psnr).toFixed(2) + ' dB' : '--'} | SSIM ${enh.ssim != null ? Number(enh.ssim).toFixed(4) : '--'} | UIQM ${enh.uiqm != null ? Number(enh.uiqm).toFixed(3) : '--'} | UCIQE ${enh.uciqe != null ? Number(enh.uciqe).toFixed(3) : '--'} | EPS ${enh.eps != null ? Number(enh.eps).toFixed(3) : '--'}`,
+    '',
+    `## Threat Analysis`,
+    `- **Threat Score:** ${det.threat_score != null ? Number(det.threat_score).toFixed(1) : '--'}/100`,
+    `- **Operational Alert:** ${det.alert_level || '--'}`,
+    `- **Detector Engine:** ${det.detector_engine || det.detector_revision || '--'} (${det.processing_time != null ? Number(det.processing_time).toFixed(2) + 's' : '--'})`,
+    `- **Recommendations:** ${(det.recommendations || []).join(' ; ') || 'Continue routine monitoring.'}`,
+    '',
+    `## Detected Objects (${dets.length})`,
+  ];
+
+  if (!dets.length) {
+    lines.push('- None above confidence threshold.');
+  } else {
+    lines.push('| # | Class | Scientific Name | Category | Confidence | Source | BBox |');
+    lines.push('|---|---|---|---|---|---|---|');
+    dets.forEach((d, i) => {
+      const cls = d.display_class || d.class || 'Unknown';
+      const sci = d.scientific_name || '--';
+      const cat = d.category || '--';
+      const conf = `${(Number(d.confidence || 0) * 100).toFixed(1)}%`;
+      const src = d.source || '--';
+      const box = Array.isArray(d.bbox) ? `[${d.bbox.map(v => Math.round(v)).join(', ')}]` : '--';
+      lines.push(`| ${i + 1} | ${cls} | ${sci} | ${cat} | ${conf} | ${src} | ${box} |`);
+    });
+  }
+
+  lines.push(
+    '',
+    `## Monocular Depth Topography`,
+    `- **Engine:** ${dep.depth_source === 'fallback' ? 'Heuristic Fallback' : 'MiDaS Neural'}`,
+    `- **Mean Relative Depth:** ${dep.average_depth != null ? (Number(dep.average_depth) * 100).toFixed(1) + '%' : '--'}`,
+    `- **Zones:** ${zoneStr}`,
+    '',
+    `## Environmental Water Optics`,
+    `- **Visibility:** ${water.visibility_range_meters != null ? water.visibility_range_meters + 'm' : '--'}`,
+    `- **Turbidity:** ${water.turbidity_level || '--'} (DCP ${water.turbidity_index != null ? Number(water.turbidity_index).toFixed(3) : '--'})`,
+    `- **Optical Regime:** ${water.environment_type || '--'}`,
+    `- **Spectral Attenuation (R / G / B):** ${Math.round(Number(att.red || 0) * 100)}% / ${Math.round(Number(att.green || 0) * 100)}% / ${Math.round(Number(att.blue || 0) * 100)}%`,
+    '',
+    `## AI Mission Brief (${brief.mode || 'pending'})`,
+    brief.summary ? brief.summary : '_Not generated yet._',
+  );
+
+  if (brief.ecological_notes?.length) {
+    lines.push('', '### Marine Ecology & Clarity');
+    brief.ecological_notes.forEach(n => lines.push(`- ${n}`));
+  }
+  if (brief.operational_actions?.length) {
+    lines.push('', '### Practical Guidance & Safety');
+    brief.operational_actions.forEach(a => lines.push(`- ${a}`));
+  }
+  if (brief.rag_references?.length) {
+    lines.push('', `- **RAG Citations:** ${brief.rag_references.map(r => `${r.category}: ${r.title}`).join(' | ')}`);
+  }
+
+  return lines.join('\n');
+}
+
+async function copyEvaluationReport() {
+  if (!window._lastEnhanced && !window._lastDetect) {
+    toast('Analyze an image first to copy its report', 'info');
+    return;
+  }
+  const report = buildEvaluationReport();
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(report);
+    } else {
+      throw new Error('fallback');
+    }
+    toast('Copied full evaluation report to clipboard', 'ok');
+  } catch (_) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = report;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      toast('Copied full evaluation report to clipboard', 'ok');
+    } catch (__) {
+      toast('Clipboard permission denied', 'error');
+    }
+  }
+}
+
+let _lastSavedEvalToken = -1;
+
+async function autoSaveEvaluationReport() {
+  if (_lastSavedEvalToken === runMgr.imageRunToken) return;
+  const enh = window._lastEnhanced;
+  const det = window._lastDetect;
+  if (!enh || !det) return;
+  _lastSavedEvalToken = runMgr.imageRunToken;
+
+  const water = window._lastWater || {};
+  const dep = window._lastDepth || {};
+  const brief = window._lastBrief || {};
+  const markdown_report = buildEvaluationReport();
+
+  try {
+    await saveEvaluationReportAPI({
+      filename: enh._originalFile?.name || $('activeFileLabel')?.textContent || 'frame.jpg',
+      image_b64: enh.enhanced_image || enh.enhanced_image_opencv || enh.enhanced_image_hybrid || '',
+      detector_engine: det.detector_engine || det.detector_revision || '',
+      alert_level: det.alert_level || 'Green',
+      threat_score: det.threat_score || 0,
+      detection_count: (det.detections || []).length,
+      psnr: enh.psnr,
+      ssim: enh.ssim,
+      uiqm: enh.uiqm,
+      visibility_m: water.visibility_range_meters,
+      markdown_report,
+      payload: {
+        detections: det.detections || [],
+        recommendations: det.recommendations || [],
+        depth_zones: window._lastDepthZones || [],
+        average_depth: dep.average_depth,
+        water,
+        brief,
+      },
+    });
+    loadEvaluationLog();
+  } catch (_) {}
+}
+
+async function loadEvaluationLog() {
+  const grid = $('evalReportsGrid');
+  if (!grid) return;
+  try {
+    const res = await fetchEvaluationReports(40);
+    const reports = res?.reports || [];
+    setText('evalReportCount', `${reports.length} saved ${reports.length === 1 ? 'run' : 'runs'}`);
+    if (!reports.length) return;
+    grid.innerHTML = '';
+    reports.forEach(r => {
+      const card = document.createElement('div');
+      card.className = 'media-card';
+      const imgHtml = r.image_url
+        ? `<img src="${escHtml(r.image_url)}" alt="${escHtml(r.filename)}" loading="lazy" decoding="async">`
+        : '';
+      const alertCls = (r.alert_level || 'Green').toLowerCase();
+      card.innerHTML = `
+        ${imgHtml}
+        <div class="media-card-meta">
+          <div class="media-card-title">#${r.id} · ${escHtml(r.filename)}</div>
+          <div class="media-card-scores">
+            <span class="alert-badge ${escHtml(alertCls)}" style="padding:2px 6px;font-size:0.65rem;">${escHtml(r.alert_level || 'Green')} ${Math.round(Number(r.threat_score || 0))}</span>
+            <span>${r.detection_count || 0} dets</span>
+            <span>UIQM ${r.uiqm != null ? Number(r.uiqm).toFixed(2) : '--'}</span>
+          </div>
+          <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span style="font-size:0.68rem;color:var(--ink-3);font-family:var(--font-mono);">${escHtml((r.created_at || '').replace('T', ' ').slice(0, 16))}</span>
+            <button type="button" class="btn btn-ghost btn-sm eval-copy-btn">Copy MD</button>
+          </div>
+        </div>`;
+      card.querySelector('.eval-copy-btn')?.addEventListener('click', async e => {
+        e.stopPropagation();
+        try {
+          await navigator.clipboard.writeText(r.markdown_report || '');
+          toast(`Copied Report #${r.id}`, 'ok');
+        } catch (_) {
+          toast('Clipboard permission denied', 'error');
+        }
+      });
+      grid.appendChild(card);
+    });
+  } catch (_) {}
+}
+
 function initActions() {
   $('btnToggleCreatures')?.addEventListener('click', () => {
     const next = !(window.isMarineBgEnabled ? window.isMarineBgEnabled() : true);
@@ -1230,6 +1870,10 @@ function initActions() {
       toast('n8n dispatch failed', 'error');
     }
   });
+
+  $('btnRefreshEvalLog')?.addEventListener('click', loadEvaluationLog);
+
+  $('btnCopyReport')?.addEventListener('click', copyEvaluationReport);
 
   $('btnExportCard')?.addEventListener('click', downloadComparisonCard);
 
@@ -1323,12 +1967,14 @@ function addGalleryItem(entry) {
 
   const card = document.createElement('div');
   card.className = 'media-card';
+  const safeSrc = safeImgSrc(entry.enhanced_b64);
+  const safeName = escHtml(entry.filename || 'Enhanced Frame');
   card.innerHTML = `
-    <img src="${entry.enhanced_b64}" alt="${entry.filename || 'Enhanced'}">
+    <img src="${safeSrc}" alt="${safeName}" decoding="async">
     <div class="media-card-meta">
-      <div class="media-card-title">${entry.filename || 'Enhanced Frame'}</div>
+      <div class="media-card-title">${safeName}</div>
       <div class="media-card-scores">
-        <span>${entry.saved_at || '--'}</span>
+        <span>${escHtml(entry.saved_at || '--')}</span>
         <span>PSNR ${entry.psnr ? Number(entry.psnr).toFixed(2) : '--'}</span>
         <span>SSIM ${entry.ssim ? Number(entry.ssim).toFixed(3) : '--'}</span>
       </div>
@@ -1336,9 +1982,7 @@ function addGalleryItem(entry) {
   card.addEventListener('click', async () => {
     switchTab('single');
     try {
-      const res = await fetch(entry.enhanced_b64);
-      const blob = await res.blob();
-      const file = new File([blob], `${entry.filename || 'gallery'}.png`, { type: blob.type || 'image/png' });
+      const file = await dataUrlToFile(entry.enhanced_b64, `${entry.filename || 'gallery'}.png`);
       handleFile(file);
     } catch (_) {
       toast('Failed to reopen gallery frame', 'error');
@@ -1382,10 +2026,12 @@ function initBatch() {
           window._batchResults.push({ data, file });
           const card = document.createElement('div');
           card.className = 'media-card';
+          const safeSrc = safeImgSrc(data.enhanced_image_hybrid || data.enhanced_image);
+          const safeName = escHtml(file.name);
           card.innerHTML = `
-            <img src="${data.enhanced_image_hybrid}" alt="${file.name}">
+            <img src="${safeSrc}" alt="${safeName}" decoding="async">
             <div class="media-card-meta">
-              <div class="media-card-title">${file.name}</div>
+              <div class="media-card-title">${safeName}</div>
               <div class="media-card-scores">
                 <span>PSNR ${data.psnr ? Number(data.psnr).toFixed(2) : '--'}</span>
                 <span>SSIM ${data.ssim ? Number(data.ssim).toFixed(3) : '--'}</span>
@@ -1625,12 +2271,201 @@ function initRagSurveyQA() {
   });
 }
 
+function initVisualSearch() {
+  const btn = $('btnVisualSearch');
+  const box = $('visualSearchBox');
+  const grid = $('visualMatchGrid');
+  if (!btn || !box || !grid) return;
+  btn.addEventListener('click', async () => {
+    const b64 = window._lastEnhanced?.enhanced_image;
+    if (!b64) {
+      toast('Analyze an image first to search similar sightings', 'info');
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'Searching…';
+    try {
+      const res = await runVisualSearch(b64);
+      const matches = res?.matches || [];
+      box.style.display = 'block';
+      if (!matches.length) {
+        grid.innerHTML = '<div style="color:var(--ink-3);font-size:0.8rem;">No historical sightings indexed yet. Analyze a few images to build the visual index!</div>';
+      } else {
+        grid.innerHTML = matches.map(m => {
+          const simPct = Math.round(Number(m.similarity || 0) * 100);
+          const lbls = (m.labels || []).slice(0, 2).join(', ') || 'Open Water';
+          const imgUrl = (typeof m.image_url === 'string' && m.image_url.startsWith('/api/reports/')) ? m.image_url : '';
+          return `
+            <div class="visual-match-card">
+              ${imgUrl ? `<img src="${escHtml(imgUrl)}" alt="Historical sighting" loading="lazy">` : ''}
+              <div class="visual-match-meta">
+                <div><strong>${simPct}% match</strong> · ${escHtml(m.alert_level || 'Green')}</div>
+                <div style="opacity:0.8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(lbls)}</div>
+              </div>
+            </div>`;
+        }).join('');
+      }
+    } catch (_) {
+      toast('Visual similarity search failed', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Similar Sightings';
+    }
+  });
+}
+
+async function loadV8Capabilities() {
+  try {
+    const c = await fetchV8Capabilities();
+    if (!c?.success) return;
+    setText('v8TaxonomyCount', `${c.taxonomy_classes || 0} taxonomy + ${c.ocean_atlas_concepts || 0} Atlas`);
+    setText('v8GraphNodes', `${c.graph_nodes || 0} nodes`);
+    setText('v8ReflexionCount', `${c.reflexion_lessons || 0} learned rules`);
+    setText('v8VisualFrames', `${c.visual_index_frames || 0} indexed frames`);
+    if (c.sla_targets) {
+      setText('v9SlaTargets', `Enhance <${c.sla_targets.enhance_sec}s · Scene <${c.sla_targets.detect_budget_sec}s`);
+    }
+    if (c.tracker_engine) setText('v8TrackerEngine', c.tracker_engine);
+    if (c.rag_engine) setText('v8RagEngine', c.rag_engine);
+    if (c.mcp_server) setText('v8McpServer', c.mcp_server);
+  } catch (_) {}
+}
+
+function initOpenVocabAndTaxonomyControls() {
+  const probeBtn = $('btnProbeMode');
+  if (probeBtn) {
+    probeBtn.addEventListener('click', () => {
+      detectState.probeMode = !detectState.probeMode;
+      probeBtn.setAttribute('aria-pressed', String(detectState.probeMode));
+      probeBtn.textContent = detectState.probeMode ? 'Probe Anywhere: ON' : 'Probe Anywhere: OFF';
+      probeBtn.classList.toggle('btn-warm', detectState.probeMode);
+      $('detectOverlayCanvas')?.classList.toggle('is-probing', detectState.probeMode);
+      if (detectState.probeMode) {
+        toast('Click anywhere on the underwater image to identify & measure via Ocean Atlas RAG!', 'info');
+      }
+    });
+  }
+
+  $('btnExportDwC')?.addEventListener('click', async () => {
+    const dets = detectState.detections || [];
+    if (!dets.length) { toast('Run an analysis first to export Darwin Core CSV', 'info'); return; }
+    try {
+      const blob = await exportDarwinCoreBlob({
+        filename: window._lastEnhanced?._originalFile?.name || 'frame.jpg',
+        detections: dets,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'jaldrishti_darwin_core.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+      toast('Exported OBIS Darwin Core CSV', 'ok');
+    } catch (_) { toast('Darwin Core export failed', 'error'); }
+  });
+
+  $('btnExportCoT')?.addEventListener('click', async () => {
+    const dets = detectState.detections || [];
+    if (!dets.length) { toast('Run an analysis first to export Cursor-on-Target JSON', 'info'); return; }
+    try {
+      const cot = await exportCoTAPI({
+        filename: window._lastEnhanced?._originalFile?.name || 'frame.jpg',
+        detections: dets,
+        alert_level: window._lastDetect?.alert_level || 'Green',
+        threat_score: window._lastDetect?.threat_score || 0,
+        axes: window._lastDetect?.axes || {},
+      });
+      const blob = new Blob([JSON.stringify(cot, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'jaldrishti_cot_tactical.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      toast('Exported MITRE Cursor-on-Target (CoT) JSON', 'ok');
+    } catch (_) { toast('CoT tactical export failed', 'error'); }
+  });
+
+  const ovForm = $('openVocabForm');
+  if (ovForm) {
+    ovForm.addEventListener('submit', async e => {
+      e.preventDefault();
+      const origFile = window._lastEnhanced?._originalFile;
+      const bestUrl = window._lastEnhanced?.enhanced_image || compareState.bestUrl;
+      if (!origFile && !bestUrl) {
+        toast('Upload or select an image first to re-scan with custom targets', 'info');
+        return;
+      }
+      const btn = $('btnRescanPrompts');
+      const preset = $('promptPresetSelect')?.value || 'all';
+      const customPrompts = $('customPromptInput')?.value?.trim() || '';
+      if (btn) { btn.disabled = true; btn.textContent = 'Scanning…'; }
+      setPipe('detect', 'active');
+      show('detectPending', 'flex');
+      hide('detectStage');
+      runMgr.detectT0 = performance.now();
+      try {
+        let inferFile = origFile;
+        if (bestUrl) {
+          inferFile = await dataUrlToFile(bestUrl, 'restored_rescan.png');
+        }
+        if (!inferFile) throw new Error('No active image to scan');
+        const scene = await analyzeScene(inferFile, origFile, undefined, { promptPreset: preset, customPrompts });
+        if (scene?.success && scene.detect) {
+          if (scene.water) applyWater(scene.water);
+          if (scene.depth) applyDepth(scene.depth);
+          applyDetect(scene.detect);
+        } else {
+          const data = await detect(inferFile, origFile, undefined, { promptPreset: preset, customPrompts });
+          if (!data?.success) throw new Error(data?.error || 'Detection failed');
+          applyDetect(data);
+        }
+        toast(`Re-scanned with ${preset}${customPrompts ? ` + [${customPrompts}]` : ''}`, 'ok');
+      } catch (err) {
+        setPipe('detect', 'error');
+        hide('detectPending');
+        show('detectStage', 'inline-flex');
+        toast(`Re-scan failed: ${err?.message || 'server error'}`, 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Re-Scan'; }
+      }
+    });
+  }
+
+  const taxForm = $('addTaxForm');
+  if (taxForm) {
+    taxForm.addEventListener('submit', async e => {
+      e.preventDefault();
+      const name = $('addTaxName')?.value?.trim();
+      const sci = $('addTaxSci')?.value?.trim() || '';
+      if (!name) return;
+      const btn = $('btnAddTax');
+      if (btn) { btn.disabled = true; btn.textContent = 'Adding…'; }
+      try {
+        const res = await addClassToTaxonomyAPI({ display_class: name, scientific_name: sci });
+        if (!res?.success) throw new Error(res?.error || 'Failed');
+        toast(`Added '${name}' (${res.total_taxonomy_classes} total classes live!)`, 'ok');
+        if ($('addTaxName')) $('addTaxName').value = '';
+        if ($('addTaxSci')) $('addTaxSci').value = '';
+        loadV8Capabilities();
+      } catch (err) {
+        toast(err?.message || 'Could not add taxonomy class', 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Add to Taxonomy'; }
+      }
+    });
+  }
+}
+
 export function initUI() {
   window.cancelActiveImageRun = cancelActiveImageRun;
   window.updateMobileDock = updateMobileDock;
+  initLenisSmoothScroll();
   initThemeToggle();
   initTabs();
   initRagSurveyQA();
+  initVisualSearch();
+  initOpenVocabAndTaxonomyControls();
   const params = new URLSearchParams(window.location.search);
   initViewMode(params);
   const tabParam = params.get('tab');
@@ -1650,4 +2485,6 @@ export function initUI() {
   initBatch();
   initStatus();
   initGallery();
+  loadEvaluationLog();
+  loadV8Capabilities();
 }

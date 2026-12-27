@@ -66,15 +66,20 @@
   --hue-teal:  173;
   --hue-coral: 22;
 
-  /* 60% Dominant Floor & 30% Frosted Stepped Elevation Surfaces (TradeAI + Abyssal Glass) */
+  /* 60% Dominant Floor & 30% Frosted Oceanic Glass Surfaces */
   --jd-bg-canvas:   var(--jd-p-ocean-950);
-  --jd-bg-well:     oklch(15.5% 0.020 225 / 0.72);
-  --jd-bg-surface:  oklch(17.5% 0.022 225 / 0.80);
-  --jd-bg-sidebar:  oklch(15% 0.022 225 / 0.86);
-  --jd-bg-raised:   oklch(22.5% 0.024 225 / 0.90);
-  --jd-bg-overlay:  oklch(27% 0.024 225 / 0.95);
-  --jd-header-tint: oklch(20% 0.022 225 / 0.52);
-  --jd-specular:    oklch(92% 0.015 210 / 0.10);
+  --jd-bg-well:     oklch(15% 0.022 225 / 0.62);
+  --jd-bg-surface:  oklch(17% 0.024 225 / 0.68);
+  --jd-bg-sidebar:  oklch(14.5% 0.024 226 / 0.78);
+  --jd-bg-raised:   oklch(22.5% 0.024 225 / 0.84);
+  --jd-bg-overlay:  oklch(20% 0.026 225 / 0.94);
+  --jd-header-tint: oklch(20% 0.024 225 / 0.44);
+  --jd-specular:    oklch(92% 0.022 205 / 0.13);
+  --jd-glass-well:  oklch(12.5% 0.024 226 / 0.56);
+  --jd-sonar-beam:  oklch(76% 0.14 182 / 0.24);
+  --jd-sonar-grid:  oklch(78% 0.04 205 / 0.055);
+  --jd-skel-a:      oklch(22% 0.024 224 / 0.52);
+  --jd-skel-b:      oklch(32% 0.042 205 / 0.68);
 
   /* Borders */
   --jd-border-subtle: oklch(78% 0.025 220 / 0.11);
@@ -151,13 +156,18 @@
 
   /* 60% Sunlit Light-Blue Water Floor & 30% Translucent Sea-Glass Surfaces */
   --jd-bg-canvas:   oklch(89% 0.052 214);
-  --jd-bg-well:     oklch(85% 0.050 215 / 0.65);
-  --jd-bg-surface:  oklch(96% 0.020 213 / 0.78);
-  --jd-bg-sidebar:  oklch(94% 0.028 214 / 0.84);
-  --jd-bg-raised:   oklch(98.5% 0.012 212 / 0.90);
-  --jd-bg-overlay:  oklch(92% 0.036 214 / 0.96);
-  --jd-header-tint: oklch(91% 0.038 214 / 0.72);
-  --jd-specular:    oklch(100% 0 0 / 0.70);
+  --jd-bg-well:     oklch(85% 0.048 215 / 0.52);
+  --jd-bg-surface:  oklch(97% 0.018 212 / 0.66);
+  --jd-bg-sidebar:  oklch(94.5% 0.026 214 / 0.76);
+  --jd-bg-raised:   oklch(98.5% 0.012 212 / 0.86);
+  --jd-bg-overlay:  oklch(96% 0.022 213 / 0.96);
+  --jd-header-tint: oklch(92% 0.034 214 / 0.56);
+  --jd-specular:    oklch(100% 0 0 / 0.82);
+  --jd-glass-well:  oklch(85.5% 0.052 214 / 0.44);
+  --jd-sonar-beam:  oklch(48% 0.14 190 / 0.22);
+  --jd-sonar-grid:  oklch(38% 0.06 218 / 0.075);
+  --jd-skel-a:      oklch(83% 0.044 214 / 0.50);
+  --jd-skel-b:      oklch(96% 0.020 206 / 0.86);
 
   --jd-border-subtle: oklch(34% 0.060 225 / 0.14);
   --jd-border-strong: oklch(30% 0.065 226 / 0.26);

@@ -40,11 +40,75 @@ export function initAnimation() {
   resize();
   window.addEventListener('resize', resize, { passive: true });
 
-  const cursor = { x: width * 0.5, y: height * 0.5, active: false };
-  window.addEventListener('mousemove', (e) => {
+  let isDaylight = document.documentElement.getAttribute('data-theme') === 'daylight';
+  new MutationObserver(() => {
+    isDaylight = document.documentElement.getAttribute('data-theme') === 'daylight';
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+  const cursor = { x: width * 0.5, y: height * 0.5, sx: width * 0.5, sy: height * 0.5, active: false, glow: 0 };
+
+  // Zero-allocation fixed ring buffer for concentric click ripples
+  const RIPPLE_POOL = 8;
+  const ripples = Array.from({ length: RIPPLE_POOL }, () => ({ active: false, x: 0, y: 0, born: 0, duration: 720, maxR: 150 }));
+  let rippleHead = 0;
+
+  window.addEventListener('pointermove', (e) => {
     cursor.x = e.clientX;
     cursor.y = e.clientY;
     cursor.active = true;
+  }, { passive: true });
+
+  window.addEventListener('pointerleave', () => {
+    cursor.active = false;
+  }, { passive: true });
+
+  window.addEventListener('pointerdown', (e) => {
+    const cx = e.clientX;
+    const cy = e.clientY;
+    const now = performance.now();
+    cursor.x = cx;
+    cursor.y = cy;
+    cursor.sx = cx;
+    cursor.sy = cy;
+    cursor.active = true;
+
+    // Trigger pre-allocated concentric water ripple (0 GC allocations)
+    const rp = ripples[rippleHead];
+    rippleHead = (rippleHead + 1) % RIPPLE_POOL;
+    rp.active = true;
+    rp.x = cx;
+    rp.y = cy;
+    rp.born = now;
+    rp.duration = 740;
+    rp.maxR = 160;
+
+    // Startle nearby creatures so they bank, whip around, and dart away
+    const scareR = 480;
+    const scareR2 = scareR * scareR;
+    for (let i = 0; i < creatures.length; i++) {
+      const c = creatures[i];
+      const dx = c.px - cx;
+      const dy = c.py - cy;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < scareR2) {
+        const dist = Math.sqrt(distSq) || 1;
+        const proximity = Math.pow(1 - dist / scareR, 0.8);
+        const burst = (3.8 + proximity * 5.8) * (LAYER_PROPS[c.layer]?.speedScale || 1);
+        const inv = 1 / dist;
+        const nx = dx * inv;
+        const ny = dy * inv;
+        c.vx = nx * burst;
+        c.vy = ny * burst * 0.82;
+        c.targetVx = nx * (burst * 0.72);
+        c.targetVy = ny * (burst * 0.56);
+        c.facingLeft = c.vx < 0;
+        c.scaredUntil = now + 1300 + proximity * 800;
+        c.fleePhase = 1;
+        if (c.type === 'fish' || c.type === 'school') {
+          spawnFishBubble(c.px, c.py, c.size * 1.25);
+        }
+      }
+    }
   }, { passive: true });
 
   /* ── Helpers & Color Pre-Computation (0 runtime gradient allocations) ── */
@@ -208,12 +272,13 @@ export function initAnimation() {
     { alphaScale: 0.96, speedScale: 1.04, sizeScale: 1.02 },
   ];
 
-  function drawFish(x, y, size, pal, facingLeft, alpha, phase, tilt) {
+  function drawFish(x, y, size, pal, faceScale, alpha, phase, tilt) {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(x, y);
-    if (facingLeft) ctx.scale(-1, 1);
-    ctx.rotate(tilt * (facingLeft ? -1 : 1));
+    const sx = Math.abs(faceScale) < 0.14 ? (faceScale < 0 ? -0.14 : 0.14) : faceScale;
+    ctx.scale(sx, 1);
+    ctx.rotate(tilt * (sx < 0 ? -1 : 1));
 
     const tailSweep = Math.sin(phase * 1.2) * size * 0.24;
     const finFlutter = Math.sin(phase * 1.5) * size * 0.06;
@@ -460,11 +525,12 @@ export function initAnimation() {
     ctx.restore();
   }
 
-  function drawShark(x, y, size, pal, facingLeft, alpha, phase) {
+  function drawShark(x, y, size, pal, faceScale, alpha, phase) {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(x, y + Math.sin(phase * 0.45) * size * 0.025);
-    if (facingLeft) ctx.scale(-1, 1);
+    const sx = Math.abs(faceScale) < 0.16 ? (faceScale < 0 ? -0.16 : 0.16) : faceScale;
+    ctx.scale(sx, 1);
 
     const sw = Math.sin(phase * 1.25) * size * 0.14;
 
@@ -522,12 +588,12 @@ export function initAnimation() {
     [130, 16, 0.78],
   ];
 
-  function drawSchool(cx, cy, pal, facingLeft, alpha, phase, tilt) {
-    const dir = facingLeft ? 1 : -1;
+  function drawSchool(cx, cy, pal, faceScale, alpha, phase, tilt) {
+    const dir = faceScale < 0 ? 1 : -1;
     for (let i = 0; i < SCHOOL_OFFSETS.length; i++) {
       const [ox, oy, sc] = SCHOOL_OFFSETS[i];
       const waveY = Math.sin(phase + i * 0.45) * 4.5;
-      drawFish(cx + dir * ox, cy + oy + waveY, 15.5 * sc, pal, facingLeft, alpha * 0.88, phase + i * 0.25, tilt * 0.5);
+      drawFish(cx + dir * ox, cy + oy + waveY, 15.5 * sc, pal, faceScale, alpha * 0.88, phase + i * 0.25, tilt * 0.5);
     }
   }
 
@@ -604,6 +670,10 @@ export function initAnimation() {
     return {
       type,
       fromLeft,
+      facingLeft: !fromLeft,
+      faceScale: fromLeft ? 1 : -1,
+      orbitR: 38 + size * 1.4 + Math.random() * 54,
+      orbitDir: Math.random() > 0.5 ? 1 : -1,
       layer,
       y,
       size,
@@ -620,6 +690,7 @@ export function initAnimation() {
       waveFreq: 0.00035 + Math.random() * 0.00035,
       baseSpeed: speedPx,
       px: fromLeft ? -size * 3.5 : (width || 1440) + size * 3.5,
+      scaredUntil: 0,
       py: y,
       vx: (fromLeft ? 1 : -1) * (speedPx / 60),
       vy: 0,
@@ -651,7 +722,6 @@ export function initAnimation() {
   function drawFrame(now) {
     const dt = Math.min(34, Math.max(4, now - prevNow)) / 16.667; // 1.0 @ 60fps
     prevNow = now;
-    const isDaylight = document.documentElement.getAttribute('data-theme') === 'daylight';
 
     ctx.clearRect(0, 0, width, height);
 
@@ -700,58 +770,139 @@ export function initAnimation() {
       ctx.stroke();
     }
 
-    // 3. 60fps Delta-Time Marine Creatures (0 sort allocations)
-    parallaxX = lerp(parallaxX, (cursor.x / Math.max(width, 1) - 0.5) * 16, 0.06 * dt);
-    parallaxY = lerp(parallaxY, (cursor.y / Math.max(height, 1) - 0.5) * 9, 0.06 * dt);
+    // 2.4 Subtle bioluminescent cursor shimmer (zero-allocation pre-baked halo sprite)
+    cursor.sx = lerp(cursor.sx, cursor.x, 0.18 * dt);
+    cursor.sy = lerp(cursor.sy, cursor.y, 0.18 * dt);
+    cursor.glow = lerp(cursor.glow, cursor.active ? 1 : 0, 0.08 * dt);
+    if (cursor.glow > 0.02) {
+      ctx.save();
+      ctx.globalAlpha = cursor.glow * (isDaylight ? 0.24 : 0.42);
+      ctx.drawImage(haloCanvas, cursor.sx - 44, cursor.sy - 44, 88, 88);
+      ctx.restore();
+    }
+
+    // 2.5 Concentric click water ripples (zero-allocation ring buffer)
+    for (let i = 0; i < RIPPLE_POOL; i++) {
+      const rp = ripples[i];
+      if (!rp.active) continue;
+      const age = (now - rp.born) / rp.duration;
+      if (age >= 1) { rp.active = false; continue; }
+      const easeOut = 1 - Math.pow(1 - age, 3);
+      const r1 = 8 + rp.maxR * easeOut;
+      const a1 = (1 - age) * (isDaylight ? 0.34 : 0.30);
+      ctx.beginPath();
+      ctx.arc(rp.x, rp.y, r1, 0, Math.PI * 2);
+      ctx.lineWidth = 1.45 * (1 - age * 0.5);
+      ctx.strokeStyle = isDaylight
+        ? `rgba(12, 116, 148, ${a1.toFixed(3)})`
+        : `rgba(94, 234, 212, ${a1.toFixed(3)})`;
+      ctx.stroke();
+
+      // Delayed secondary echo ring
+      if (age > 0.14) {
+        const age2 = (age - 0.14) / 0.86;
+        const r2 = 6 + rp.maxR * 0.72 * (1 - Math.pow(1 - age2, 3));
+        const a2 = (1 - age2) * (isDaylight ? 0.20 : 0.18);
+        ctx.beginPath();
+        ctx.arc(rp.x, rp.y, r2, 0, Math.PI * 2);
+        ctx.lineWidth = 0.9;
+        ctx.strokeStyle = isDaylight
+          ? `rgba(14, 140, 170, ${a2.toFixed(3)})`
+          : `rgba(130, 226, 255, ${a2.toFixed(3)})`;
+        ctx.stroke();
+      }
+    }
+
+    // 3. 60fps Delta-Time Marine Creatures (Zero-allocation steering + 3D-like turn + staggered schooling)
+    parallaxX = lerp(parallaxX, (cursor.sx / Math.max(width, 1) - 0.5) * 14, 0.06 * dt);
+    parallaxY = lerp(parallaxY, (cursor.sy / Math.max(height, 1) - 0.5) * 8, 0.06 * dt);
 
     layers[0].length = 0;
     layers[1].length = 0;
     layers[2].length = 0;
 
+    const attractR = 440;
+    const attractR2 = attractR * attractR;
+
     for (let i = 0; i < creatures.length; i++) {
       let c = creatures[i];
-      const t = (now - c.startTime) / c.duration;
-      if (t >= 1) {
+      const margin = c.size * 4.5 + 80;
+      const outOfBounds = c.px < -margin || c.px > width + margin || c.py < -margin || c.py > height + margin;
+      if (outOfBounds && (now - c.startTime) > 1200) {
         c = spawnCreature();
         creatures[i] = c;
       }
 
-      const baseX = c.startX + (c.endX - c.startX) * ((now - c.startTime) / c.duration);
-      const baseY = c.y + Math.sin(now * c.waveFreq + i) * c.waveAmp;
+      const cruiseVx = (c.facingLeft ? -1 : 1) * (c.baseSpeed / 44);
+      const waveVy = Math.cos(now * c.waveFreq + i) * c.waveAmp * c.waveFreq * 18;
+      const isScared = (c.scaredUntil || 0) > now;
 
-      if (cursor.active) {
-        const dx = c.px - cursor.x;
-        const dy = c.py - cursor.y;
+      if (isScared) {
+        c.fleePhase = Math.max(0.35, Math.min(1, (c.scaredUntil - now) / 1400));
+        c.targetVx *= Math.pow(0.986, dt);
+        c.targetVy *= Math.pow(0.976, dt);
+      } else if (cursor.active) {
+        const dx = cursor.sx - c.px;
+        const dy = cursor.sy - c.py;
         const distSq = dx * dx + dy * dy;
-        const detectR = c.size * 6.5;
-        if (distSq < detectR * detectR) {
+
+        if (distSq < attractR2) {
           const dist = Math.sqrt(distSq) || 1;
-          const strength = Math.pow(1 - dist / detectR, 1.6) * 2.8;
-          c.targetVx = lerp(c.targetVx, (c.fromLeft ? 1 : -1) * (c.baseSpeed / 60) + (dx / dist) * c.baseSpeed * 0.05 * strength, 0.14 * dt);
-          c.targetVy = lerp(c.targetVy, (dy / dist) * c.baseSpeed * 0.04 * strength, 0.12 * dt);
-          c.fleePhase = Math.min(1, c.fleePhase + 0.08 * dt);
+          const inv = 1 / dist;
+          const nx = dx * inv;
+          const ny = dy * inv;
+          const comfortR = c.orbitR || (c.size * 1.5 + 42);
+          if (dist > comfortR) {
+            const pull = (0.48 + 0.56 * (1 - dist / attractR)) * (c.baseSpeed / 21);
+            c.targetVx = lerp(c.targetVx, nx * pull, 0.08 * dt);
+            c.targetVy = lerp(c.targetVy, ny * pull * 0.85, 0.08 * dt);
+          } else {
+            // Staggered organic orbital schooling around the cursor
+            const orbitSpeed = c.baseSpeed / 36;
+            const dir = c.orbitDir || 1;
+            const push = dist < comfortR * 0.72 ? -0.35 : 0.12;
+            c.targetVx = lerp(c.targetVx, (-ny * dir + nx * push) * orbitSpeed, 0.065 * dt);
+            c.targetVy = lerp(c.targetVy, (nx * dir + ny * push) * orbitSpeed, 0.065 * dt);
+          }
+          c.fleePhase = Math.max(0, c.fleePhase - 0.03 * dt);
         } else {
-          c.targetVx = lerp(c.targetVx, (c.fromLeft ? 1 : -1) * (c.baseSpeed / 60), 0.04 * dt);
-          c.targetVy = lerp(c.targetVy, 0, 0.03 * dt);
-          c.fleePhase = Math.max(0, c.fleePhase - 0.02 * dt);
+          c.targetVx = lerp(c.targetVx, cruiseVx, 0.03 * dt);
+          c.targetVy = lerp(c.targetVy, waveVy, 0.03 * dt);
+          c.fleePhase = Math.max(0, c.fleePhase - 0.025 * dt);
         }
+      } else {
+        c.targetVx = lerp(c.targetVx, cruiseVx, 0.03 * dt);
+        c.targetVy = lerp(c.targetVy, waveVy, 0.03 * dt);
+        c.fleePhase = Math.max(0, c.fleePhase - 0.025 * dt);
       }
 
-      c.vx = lerp(c.vx, c.targetVx, 0.10 * dt);
-      c.vy = lerp(c.vy, c.targetVy, 0.09 * dt);
-      const pw = Math.min(1, c.fleePhase * 2);
-      c.px = lerp(baseX, c.px + c.vx * dt, pw * 0.34);
-      c.py = lerp(baseY, Math.max(height * 0.05, Math.min(height * 0.95, c.py + c.vy * dt)), pw * 0.34);
-      c.tilt = lerp(c.tilt, c.vy * 0.028, 0.12 * dt);
-      c.phase += c.phaseSpeed * (1 + c.fleePhase * 1.4) * dt;
+      const blend = isScared ? 0.18 : 0.09;
+      c.vx = lerp(c.vx, c.targetVx, blend * dt);
+      c.vy = lerp(c.vy, c.targetVy, blend * dt);
+
+      c.px += c.vx * dt;
+      c.py = Math.max(height * 0.04, Math.min(height * 0.96, c.py + c.vy * dt));
+
+      // Smooth 3D foreshortened turn-around (no harsh instant mirror pop!)
+      if (Math.abs(c.vx) > 0.16) {
+        c.facingLeft = c.vx < 0;
+      }
+      const targetFace = c.facingLeft ? -1 : 1;
+      c.faceScale = lerp(c.faceScale ?? targetFace, targetFace, (isScared ? 0.28 : 0.16) * dt);
+
+      const speedMag = Math.sqrt(c.vx * c.vx + c.vy * c.vy);
+      const desiredTilt = Math.max(-0.42, Math.min(0.42, Math.atan2(c.vy, Math.max(0.6, Math.abs(c.vx))) * 0.55));
+      c.tilt = lerp(c.tilt, desiredTilt, 0.12 * dt);
+      // Velocity-coupled tail-beat frequency
+      c.phase += c.phaseSpeed * (0.75 + Math.min(2.8, speedMag * 0.55) + c.fleePhase * 1.4) * dt;
 
       if (c.type === 'fish' || c.type === 'school') {
         c.bubbleTimer += dt;
-        const rate = c.fleePhase > 0.3 ? 8 : 28;
+        const rate = isScared ? 6 : 28;
         if (c.bubbleTimer >= rate) {
           c.bubbleTimer = 0;
-          if (Math.random() < 0.45) {
-            spawnFishBubble(c.px + (c.fromLeft ? -c.size * 0.55 : c.size * 0.55), c.py, c.size);
+          if (Math.random() < (isScared ? 0.72 : 0.42)) {
+            spawnFishBubble(c.px + (c.facingLeft ? c.size * 0.55 : -c.size * 0.55), c.py, c.size);
           }
         }
       }
@@ -763,23 +914,22 @@ export function initAnimation() {
       const pScale = [0.75, 0.38, 0.14][l];
       for (let i = 0; i < bucket.length; i++) {
         const c = bucket[i];
-        const t = (now - c.startTime) / c.duration;
-        let edgeFade = 1;
-        if (t < 0.05) edgeFade = t / 0.05;
-        else if (t > 0.95) edgeFade = (1 - t) / 0.05;
+        const ageFade = Math.min(1, (now - c.startTime) / 700);
 
         const rx = c.px + parallaxX * pScale;
         const ry = c.py + parallaxY * pScale;
-        const a = isDaylight ? Math.min(0.95, c.alpha * edgeFade * 1.2) : (c.alpha * edgeFade);
+        const a = isDaylight ? Math.min(0.95, c.alpha * ageFade * 1.2) : (c.alpha * ageFade);
         const pal = resolvePalette(c, isDaylight);
+        const facingLeft = Boolean(c.facingLeft);
+        const faceScale = c.faceScale ?? (facingLeft ? -1 : 1);
 
         switch (c.type) {
-          case 'fish':      drawFish(rx, ry, c.size, pal, !c.fromLeft, a, c.phase, c.tilt); break;
+          case 'fish':      drawFish(rx, ry, c.size, pal, faceScale, a, c.phase, c.tilt); break;
           case 'jellyfish': drawJellyfish(rx, ry, c.size, pal, a, c.phase); break;
-          case 'turtle':    drawSeaTurtle(rx, ry, c.size, pal, !c.fromLeft, a, c.phase); break;
-          case 'manta':     drawManta(rx, ry, c.size, pal, !c.fromLeft, a, c.phase); break;
-          case 'shark':     drawShark(rx, ry, c.size, pal, !c.fromLeft, a, c.phase); break;
-          case 'school':    drawSchool(rx, ry, pal, !c.fromLeft, a, c.phase, c.tilt); break;
+          case 'turtle':    drawSeaTurtle(rx, ry, c.size, pal, facingLeft, a, c.phase); break;
+          case 'manta':     drawManta(rx, ry, c.size, pal, facingLeft, a, c.phase); break;
+          case 'shark':     drawShark(rx, ry, c.size, pal, faceScale, a, c.phase); break;
+          case 'school':    drawSchool(rx, ry, pal, faceScale, a, c.phase, c.tilt); break;
           case 'octopus':   drawOctopus(rx, ry, c.size, pal, a, c.phase); break;
         }
       }

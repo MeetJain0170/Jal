@@ -18,10 +18,12 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/tokens.css?v=20261226f">
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261226g">
+  <link rel="stylesheet" href="/static/css/tokens.css?v=20261227d">
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261227d">
+  <script defer src="https://cdn.jsdelivr.net/npm/lenis@1.1.18/dist/lenis.min.js"></script>
 </head>
-<body class="mode-consumer">
+<body class="mode-consumer" data-barba="wrapper">
+  <a href="#single-tab" class="skip-link">Skip to workspace</a>
   <div class="backdrop-layer" aria-hidden="true"></div>
   <canvas id="bathymetry-canvas" aria-hidden="true"></canvas>
 
@@ -150,20 +152,20 @@
 
               <dl class="spec-list dev-only">
                 <div class="spec-item">
-                  <dt>Image &amp; Zero-Flicker Video</dt>
-                  <dd>Ancuti Pyramid + U-Net + DISFlow IIR</dd>
+                  <dt>Physics &amp; Wavelet Restoration</dt>
+                  <dd>Ancuti Pyramid + UIFM Physics + U-Net + 2D Haar Wavelet Video</dd>
                 </div>
                 <div class="spec-item">
-                  <dt>Pixel-Exact Species ID</dt>
-                  <dd>YOLOE-11 + FathomNet + DFN-CLIP + BioCLIP</dd>
+                  <dt>150+ Class Species &amp; Subsea ID</dt>
+                  <dd>YOLO11m + YOLOE-11 + DFN-CLIP + BioCLIP-2 + HUD Guard</dd>
                 </div>
                 <div class="spec-item">
-                  <dt>Video Tracking &amp; Recurrence</dt>
-                  <dd>BoT-SORT GMC + Bidirectional Track RNN</dd>
+                  <dt>Non-Linear Fish Tracking</dt>
+                  <dd>OC-SORT + FishIoU + BoT-SORT GMC + Bi-RNN Memory</dd>
                 </div>
                 <div class="spec-item">
-                  <dt>Depth, Optics &amp; Agentic SOP</dt>
-                  <dd>MiDaS + Dark Channel + Maritime RAG / n8n</dd>
+                  <dt>Graph-CRAG, Vision Agent &amp; MCP</dt>
+                  <dd>Depth Anything V2 / MiDaS + LightRAG + 5-Tool ReAct + n8n HITL</dd>
                 </div>
               </dl>
             </div>
@@ -233,6 +235,9 @@
           </div>
 
           <div class="toolbar-actions">
+            <button type="button" class="btn btn-sm" id="btnCopyReport" title="Copy full Markdown evaluation report (metrics, detections, threat, depth, water optics &amp; AI summary)">Copy Report</button>
+            <button type="button" class="btn btn-sm dev-only" id="btnExportDwC" title="Download OBIS/GBIF Darwin Core biodiversity CSV">Darwin Core</button>
+            <button type="button" class="btn btn-sm dev-only" id="btnExportCoT" title="Download MITRE Cursor-on-Target (CoT) tactical JSON">Tactical CoT</button>
             <button type="button" class="btn btn-sm" id="btnDownload">Download PNG</button>
             <button type="button" class="btn btn-sm" id="btnExportCard">Split Card PNG</button>
             <button type="button" class="btn btn-sm" id="btnSaveGallery">Save to Gallery</button>
@@ -246,6 +251,7 @@
             <div class="panel-title">
               <span>Optical Restoration</span>
               <span class="panel-tag" id="activeFileLabel">--</span>
+              <span class="panel-tag" id="enhanceTimeTag" style="color:var(--accent);">--</span>
               <span class="panel-tag dev-only" id="evalWinnerBadge" style="color:var(--accent);">Auto-Evaluated</span>
             </div>
             <div class="stage-controls">
@@ -256,10 +262,13 @@
             </div>
           </div>
 
-          <div class="module-pending" id="comparePending" style="display:none;">
-            <div class="spinner-ring"></div>
-            <span class="consumer-only">Enhancing underwater clarity &amp; true reef colors…</span>
-            <span class="dev-only">Evaluating Ancuti Multi-Scale Fusion &amp; ResNet34 U-Net…</span>
+          <div class="module-pending is-media" id="comparePending" role="status" aria-live="polite" style="display:none;">
+            <div class="sonar-sweep" aria-hidden="true"></div>
+            <div class="sonar-capsule">
+              <span class="sonar-ping" aria-hidden="true"></span>
+              <span class="consumer-only">Enhancing underwater clarity &amp; true reef colors…</span>
+              <span class="dev-only">Evaluating Ancuti Multi-Scale Fusion &amp; ResNet34 U-Net…</span>
+            </div>
           </div>
 
           <div id="compareContent" style="display:none;">
@@ -337,10 +346,17 @@
                 <span class="metric-v" id="epsScore">--</span>
               </div>
               <div class="metric-cell has-tip" data-tip="End-to-end restoration latency for this frame.">
-                <span class="metric-k">Latency</span>
+                <span class="metric-k">Enhance Time</span>
                 <span class="metric-v" id="procTime">--</span>
               </div>
+              <div class="metric-cell has-tip" data-tip="End-to-end Stage-1 + Stage-2 detection latency for this frame.">
+                <span class="metric-k">Detect Time</span>
+                <span class="metric-v" id="detectTime">--</span>
+              </div>
             </div>
+
+            <!-- Developer Mode: Auto-Evaluated Enhancement Candidate Leaderboard -->
+            <div class="cand-eval-strip dev-only" id="enhanceCandidatesBar" style="display:none;"></div>
           </div>
         </article>
 
@@ -349,20 +365,43 @@
           <article class="panel">
             <div class="panel-header">
               <div class="panel-title">Marine &amp; Diver Detection</div>
-              <span class="panel-tag" id="detectCountTag">Scanning…</span>
+              <div class="toolbar-actions" style="gap:10px;">
+                <span class="panel-tag" id="detectTimeTag" style="color:var(--accent);">--</span>
+                <span class="panel-tag" id="detectCountTag">Scanning…</span>
+              </div>
             </div>
             <div class="panel-body">
+              <!-- Open-Vocabulary Mission Preset & Custom Target Prompt Bar -->
+              <form class="open-vocab-bar" id="openVocabForm">
+                <select id="promptPresetSelect" class="ov-select" aria-label="Detection mission preset" title="Switch open-vocabulary mission preset">
+                  <option value="all" selected>All Marine &amp; Subsea (85+)</option>
+                  <option value="reef_ecology">Reef Ecology &amp; Macro</option>
+                  <option value="subsea_rov_infra">Subsea ROV &amp; Infra</option>
+                  <option value="debris_pollution">Debris &amp; Pollution</option>
+                  <option value="naval_defense">Naval Defense &amp; UXO</option>
+                </select>
+                <input type="text" id="customPromptInput" class="ov-input" placeholder="Custom targets (e.g. sunken anchor, seahorse, yellow ROV)…" autocomplete="off">
+                <button type="submit" class="btn btn-primary btn-sm" id="btnRescanPrompts">Re-Scan</button>
+                <button type="button" class="btn btn-sm" id="btnProbeMode" aria-pressed="false" title="Click anywhere on the underwater image to identify &amp; measure any unknown object via Ocean Atlas RAG">Probe Anywhere: OFF</button>
+              </form>
+
               <div class="media-frame">
-                <div class="module-pending" id="detectPending">
-                  <div class="spinner-ring"></div>
-                  <span class="consumer-only">Identifying marine life &amp; underwater subjects…</span>
-                  <span class="dev-only">Running Stage-1 (YOLOE + FathomNet WBF) + Stage-2 CLIP…</span>
+                <div class="module-pending is-media" id="detectPending" role="status" aria-live="polite">
+                  <div class="sonar-sweep" aria-hidden="true"></div>
+                  <div class="sonar-capsule">
+                    <span class="sonar-ping" aria-hidden="true"></span>
+                    <span class="consumer-only">Identifying marine life &amp; underwater subjects…</span>
+                    <span class="dev-only">Running Boundless Stage-1 + 122-Species BioCLIP + Ocean Atlas RAG…</span>
+                  </div>
                 </div>
                 <div class="detect-stage" id="detectStage" style="display:none;">
                   <img id="annotatedImg" alt="Underwater object identification">
                   <canvas class="detect-overlay-canvas" id="detectOverlayCanvas"></canvas>
                 </div>
               </div>
+
+              <!-- Interactive Point & Probe ROI Discovery Result Card -->
+              <div class="roi-probe-card" id="roiProbeCard" style="display:none;"></div>
             </div>
           </article>
 
@@ -372,9 +411,23 @@
               <span class="panel-tag has-tip" data-tip="Confidence % measures detector certainty for each class label, separate from operational threat severity.">0-100 Scale</span>
             </div>
             <div class="panel-body">
-              <div class="module-pending" id="threatPending">
-                <div class="spinner-ring"></div>
-                <span>Computing calibrated threat score…</span>
+              <div class="module-pending is-skeleton" id="threatPending" role="status" aria-live="polite">
+                <div class="skel-status-row">
+                  <span class="sonar-ping" aria-hidden="true"></span>
+                  <span>Computing calibrated threat score…</span>
+                </div>
+                <div class="skel-threat-head">
+                  <div class="skel-block skel-ring"></div>
+                  <div class="skel-stack">
+                    <div class="skel-block skel-line-sm"></div>
+                    <div class="skel-block skel-badge"></div>
+                  </div>
+                </div>
+                <div class="skel-rows">
+                  <div class="skel-row"><div class="skel-block skel-line-md"></div><div class="skel-block skel-track"></div></div>
+                  <div class="skel-row"><div class="skel-block skel-line-sm"></div><div class="skel-block skel-track"></div></div>
+                  <div class="skel-row"><div class="skel-block skel-line-md"></div><div class="skel-block skel-track"></div></div>
+                </div>
               </div>
 
               <div id="threatPanel" style="display:none;">
@@ -385,6 +438,24 @@
                       <div class="threat-label">Operational Alert</div>
                       <div class="alert-badge" id="alertBadge">GREEN NOMINAL</div>
                     </div>
+                  </div>
+                  <!-- Top-Down 3D Polar Sonar Range Plot (Metric Distance & Bearing) -->
+                  <canvas id="sonarRangeCanvas" class="sonar-radar-canvas" width="136" height="86" title="Top-down polar sonar plot showing detected targets by metric distance (m) and horizontal bearing (°)"></canvas>
+                </div>
+
+                <!-- v9 3-Axis Dynamic Risk & Priority Breakdown -->
+                <div class="risk-axes-grid" id="riskAxesBars">
+                  <div class="risk-axis-cell">
+                    <div class="risk-axis-head"><span>Security / MCM</span><strong id="axisSecVal">0</strong></div>
+                    <div class="conf-track"><div class="conf-fill" id="axisSecFill" style="width:0%;background:var(--danger);"></div></div>
+                  </div>
+                  <div class="risk-axis-cell">
+                    <div class="risk-axis-head"><span>Diver / ROV Safety</span><strong id="axisSafVal">0</strong></div>
+                    <div class="conf-track"><div class="conf-fill" id="axisSafFill" style="width:0%;background:var(--warn);"></div></div>
+                  </div>
+                  <div class="risk-axis-cell">
+                    <div class="risk-axis-head"><span>Ecological Priority</span><strong id="axisEcoVal">0</strong></div>
+                    <div class="conf-track"><div class="conf-fill" id="axisEcoFill" style="width:0%;background:var(--ok);"></div></div>
                   </div>
                 </div>
 
@@ -412,9 +483,12 @@
             </div>
             <div class="panel-body">
               <div class="media-frame">
-                <div class="module-pending" id="depthPending">
-                  <div class="spinner-ring"></div>
-                  <span>Estimating relative depth map…</span>
+                <div class="module-pending is-media" id="depthPending" role="status" aria-live="polite">
+                  <div class="sonar-sweep" aria-hidden="true"></div>
+                  <div class="sonar-capsule">
+                    <span class="sonar-ping" aria-hidden="true"></span>
+                    <span>Estimating relative depth map…</span>
+                  </div>
                 </div>
                 <img id="depthMapImg" style="display:none;" alt="Monocular depth map">
               </div>
@@ -447,9 +521,22 @@
               </div>
             </div>
             <div class="panel-body">
-              <div class="module-pending" id="waterPending">
-                <div class="spinner-ring"></div>
-                <span>Running Dark Channel Prior optical analysis…</span>
+              <div class="module-pending is-skeleton" id="waterPending" role="status" aria-live="polite">
+                <div class="skel-status-row">
+                  <span class="sonar-ping" aria-hidden="true"></span>
+                  <span>Running Dark Channel Prior optical analysis…</span>
+                </div>
+                <div class="skel-kpi-grid">
+                  <div class="skel-block skel-kpi"></div>
+                  <div class="skel-block skel-kpi"></div>
+                  <div class="skel-block skel-kpi"></div>
+                </div>
+                <div class="skel-block skel-gauge"></div>
+                <div class="skel-rows">
+                  <div class="skel-block skel-track"></div>
+                  <div class="skel-block skel-track"></div>
+                  <div class="skel-block skel-track"></div>
+                </div>
               </div>
 
               <div id="waterPanel" style="display:none;">
@@ -512,6 +599,7 @@
               <span class="panel-tag dev-only" id="agentModeTag">Ready</span>
             </div>
             <div class="toolbar-actions">
+              <button type="button" class="btn btn-sm" id="btnVisualSearch" title="Find visually similar historical dives in the visual index">Similar Sightings</button>
               <button type="button" class="btn btn-sm" id="btnGenerateBrief">Refresh Insights</button>
               <button type="button" class="btn btn-primary btn-sm dev-only" id="btnDispatchN8n">Dispatch to n8n</button>
               <button type="button" class="panel-collapse-btn" aria-expanded="false">Expand</button>
@@ -535,6 +623,30 @@
                 </div>
               </div>
               <div class="module-list dev-only" id="agentRagRefs" style="margin-top:14px;margin-bottom:0;"></div>
+
+              <!-- Developer Mode: v8 ReAct Agent Trace, LightRAG Entity Graph, CRAG Grade & n8n HITL Policy -->
+              <div class="v8-workbench dev-only" id="devAgentWorkbench" style="display:none;">
+                <div class="v8-wb-header">
+                  <span class="panel-title" style="font-size:0.7rem;">v8 Agentic Trace · LightRAG Graph · n8n HITL</span>
+                  <span class="hitl-tier-badge" id="devHitlBadge">GREEN_AUTO_LOG</span>
+                </div>
+                <div class="v8-wb-grid">
+                  <div class="v8-wb-col">
+                    <div class="v8-wb-sub">5-Tool ReAct Vision Orchestrator Trace</div>
+                    <div class="agent-trace-list" id="devAgentTraceList"></div>
+                  </div>
+                  <div class="v8-wb-col">
+                    <div class="v8-wb-sub">LightRAG Entity Graph &amp; CRAG Grading <span id="devCragMeta" class="panel-tag"></span></div>
+                    <div class="graph-triple-list" id="devGraphTriples"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Multimodal Visual Similarity Search Results -->
+            <div class="visual-search-box" id="visualSearchBox" style="display:none;">
+              <div class="panel-title brief-subhead" style="margin-bottom:8px;">Visually Similar Historical Sightings (MRAG Index)</div>
+              <div class="visual-match-grid" id="visualMatchGrid"></div>
             </div>
 
             <!-- Developer-Mode Survey & SOP Q&A (Track 4 Hybrid RAG) -->
@@ -819,14 +931,48 @@
         </article>
 
         <article class="panel">
-          <div class="panel-header"><div class="panel-title">Architecture Summary</div></div>
+          <div class="panel-header"><div class="panel-title">JalDrishti v9 Boundless Intelligence Stack</div></div>
           <div class="panel-body">
-            <p style="font-size:0.86rem;color:var(--ink-2);line-height:1.7;">
-              JalDrishti pairs deep learning underwater color restoration with hybrid YOLOv8 target detection, MiDaS monocular depth topography, and Dark Channel Prior optical analysis. Designed for reproducible Docker deployment on Hugging Face Spaces, Render, Railway, or local GPU workstations.
-            </p>
+            <div class="kv-list">
+              <div class="kv-row"><span>Taxonomy + Ocean Atlas</span><span class="kv-val" id="v8TaxonomyCount">--</span></div>
+              <div class="kv-row"><span>LightRAG Graph Nodes</span><span class="kv-val" id="v8GraphNodes">--</span></div>
+              <div class="kv-row"><span>Reflexion Memory Lessons</span><span class="kv-val" id="v8ReflexionCount">--</span></div>
+              <div class="kv-row"><span>Visual Index Frames</span><span class="kv-val" id="v8VisualFrames">--</span></div>
+              <div class="kv-row"><span>Latency SLA Targets</span><span class="kv-val" id="v9SlaTargets">Enhance &lt;1.0s · Scene &lt;10.0s</span></div>
+              <div class="kv-row"><span>Video Tracker</span><span class="kv-val" id="v8TrackerEngine">OC-SORT + FishIoU</span></div>
+              <div class="kv-row"><span>RAG &amp; Agent Engine</span><span class="kv-val" id="v8RagEngine">Ocean Atlas RAG + LightRAG + CRAG + WoRMS</span></div>
+              <div class="kv-row"><span>MCP Server</span><span class="kv-val" id="v8McpServer">mcp_server.py (JSON-RPC)</span></div>
+            </div>
+            <form class="add-tax-form" id="addTaxForm">
+              <input type="text" id="addTaxName" class="ov-input" placeholder="Add new species/object (e.g. Leafy Seadragon)…" required>
+              <input type="text" id="addTaxSci" class="ov-input" placeholder="Scientific name / type (optional)">
+              <button type="submit" class="btn btn-primary btn-sm" id="btnAddTax">Add to Taxonomy</button>
+            </form>
           </div>
         </article>
       </div>
+
+      <!-- Continuous Evaluation Audit Log (Persisted DB + Images) -->
+      <article class="panel" style="margin-top:20px;">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span>Continuous Evaluation Audit Log</span>
+            <span class="panel-tag" id="evalReportCount">0 saved runs</span>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-sm" id="btnRefreshEvalLog">Refresh</button>
+            <a class="btn btn-sm" href="/api/reports/export?format=json" target="_blank" rel="noopener">Export JSON</a>
+            <a class="btn btn-primary btn-sm" href="/api/reports/export?format=md" download="jaldrishti_evaluation_log.md">Download All (.md)</a>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="gallery-grid" id="evalReportsGrid">
+            <div class="empty-state" style="grid-column:1/-1;padding:24px 0;">
+              <p>Every analyzed image is automatically logged here with its restored snapshot, metrics, detections, threat score, and AI summary.</p>
+            </div>
+          </div>
+        </div>
+      </article>
     </section>
 
     <footer class="site-footer">
@@ -853,14 +999,14 @@
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>
 
   <script type="module">
-    import { initAnimation } from '/static/js/animation.js?v=20261226b';
-    import { initUI } from '/static/js/ui.js?v=20261226f';
-    import { initVideoConsole } from '/static/js/video.js?v=20261226a';
+    import { initAnimation } from '/static/js/animation.js?v=20261226i';
+    import { initUI } from '/static/js/ui.js?v=20261227h';
+    import { initVideoConsole } from '/static/js/video.js?v=20261227h';
 
     document.addEventListener('DOMContentLoaded', () => {
-      initAnimation();
-      initUI();
-      initVideoConsole();
+      try { initAnimation(); } catch (e) { console.error('[initAnimation]', e); }
+      try { initVideoConsole(); } catch (e) { console.error('[initVideoConsole]', e); }
+      try { initUI(); } catch (e) { console.error('[initUI]', e); }
     });
   </script>
 </body>
