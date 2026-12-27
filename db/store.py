@@ -55,6 +55,37 @@ CREATE TABLE IF NOT EXISTS jobs (
     result_json TEXT,
     error TEXT
 );
+
+CREATE TABLE IF NOT EXISTS evaluation_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    image_path TEXT,
+    detector_engine TEXT,
+    alert_level TEXT,
+    threat_score REAL DEFAULT 0.0,
+    detection_count INTEGER DEFAULT 0,
+    psnr REAL,
+    ssim REAL,
+    uiqm REAL,
+    visibility_m REAL,
+    markdown_report TEXT NOT NULL,
+    payload_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS discoveries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    display_class TEXT NOT NULL,
+    scientific_name TEXT,
+    lineage TEXT,
+    discovery_mode TEXT,
+    confidence REAL DEFAULT 0.0,
+    distance_m REAL,
+    estimated_size_m REAL,
+    traits_json TEXT
+);
 """
 
 
@@ -199,6 +230,129 @@ class TelemetryStore:
             rows = conn.execute(
                 "SELECT id, created_at, filename, predicted_label, corrected_label, confidence, bbox_json, notes "
                 "FROM feedback ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def record_evaluation_report(
+        self,
+        *,
+        filename: str,
+        image_path: str = "",
+        detector_engine: str = "",
+        alert_level: str = "Green",
+        threat_score: float = 0.0,
+        detection_count: int = 0,
+        psnr: Optional[float] = None,
+        ssim: Optional[float] = None,
+        uiqm: Optional[float] = None,
+        visibility_m: Optional[float] = None,
+        markdown_report: str = "",
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> int:
+        ts = self._now()
+        payload_str = json.dumps(payload or {})
+        if self._pg_mode:
+            import psycopg
+            with psycopg.connect(self.db_url, autocommit=True) as conn, conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO evaluation_reports (created_at, filename, image_path, detector_engine, "
+                    "alert_level, threat_score, detection_count, psnr, ssim, uiqm, visibility_m, "
+                    "markdown_report, payload_json) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                    (ts, filename, image_path, detector_engine, alert_level, threat_score, detection_count,
+                     psnr, ssim, uiqm, visibility_m, markdown_report, payload_str),
+                )
+                return int(cur.fetchone()[0])
+
+        with self._lock, self._connect_sqlite() as conn:
+            cur = conn.execute(
+                "INSERT INTO evaluation_reports (created_at, filename, image_path, detector_engine, "
+                "alert_level, threat_score, detection_count, psnr, ssim, uiqm, visibility_m, "
+                "markdown_report, payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (ts, filename, image_path, detector_engine, alert_level, threat_score, detection_count,
+                 psnr, ssim, uiqm, visibility_m, markdown_report, payload_str),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+
+    def list_evaluation_reports(self, limit: int = 100) -> List[Dict[str, Any]]:
+        if self._pg_mode:
+            import psycopg
+            with psycopg.connect(self.db_url) as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, created_at, filename, image_path, detector_engine, alert_level, "
+                    "threat_score, detection_count, psnr, ssim, uiqm, visibility_m, markdown_report "
+                    "FROM evaluation_reports ORDER BY id DESC LIMIT %s",
+                    (limit,),
+                )
+                cols = [d[0] for d in cur.description]
+                return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+        with self._lock, self._connect_sqlite() as conn:
+            rows = conn.execute(
+                "SELECT id, created_at, filename, image_path, detector_engine, alert_level, "
+                "threat_score, detection_count, psnr, ssim, uiqm, visibility_m, markdown_report "
+                "FROM evaluation_reports ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_evaluation_report(self, report_id: int) -> Optional[Dict[str, Any]]:
+        if self._pg_mode:
+            import psycopg
+            with psycopg.connect(self.db_url) as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, created_at, filename, image_path, detector_engine, alert_level, "
+                    "threat_score, detection_count, psnr, ssim, uiqm, visibility_m, markdown_report, payload_json "
+                    "FROM evaluation_reports WHERE id = %s",
+                    (report_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                cols = [d[0] for d in cur.description]
+                return dict(zip(cols, row))
+
+        with self._lock, self._connect_sqlite() as conn:
+            row = conn.execute(
+                "SELECT id, created_at, filename, image_path, detector_engine, alert_level, "
+                "threat_score, detection_count, psnr, ssim, uiqm, visibility_m, markdown_report, payload_json "
+                "FROM evaluation_reports WHERE id = ?",
+                (report_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def record_discovery(
+        self,
+        *,
+        filename: str,
+        display_class: str,
+        scientific_name: str = "",
+        lineage: str = "",
+        discovery_mode: str = "ocean_atlas_rag",
+        confidence: float = 0.0,
+        distance_m: Optional[float] = None,
+        estimated_size_m: Optional[float] = None,
+        traits: Optional[List[str]] = None,
+    ) -> int:
+        ts = self._now()
+        traits_str = json.dumps(traits or [])
+        with self._lock, self._connect_sqlite() as conn:
+            cur = conn.execute(
+                "INSERT INTO discoveries (created_at, filename, display_class, scientific_name, lineage, "
+                "discovery_mode, confidence, distance_m, estimated_size_m, traits_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (ts, filename, display_class, scientific_name, lineage, discovery_mode,
+                 confidence, distance_m, estimated_size_m, traits_str),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+
+    def list_discoveries(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock, self._connect_sqlite() as conn:
+            rows = conn.execute(
+                "SELECT id, created_at, filename, display_class, scientific_name, lineage, "
+                "discovery_mode, confidence, distance_m, estimated_size_m, traits_json "
+                "FROM discoveries ORDER BY id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
             return [dict(r) for r in rows]

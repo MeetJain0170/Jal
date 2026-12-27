@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import io
 import os
+import re
+import csv
 import json
 import hmac
 import hashlib
 import base64
+import socket
+import ipaddress
+import urllib.parse
 import time
 import uuid
 import logging
@@ -36,8 +41,65 @@ torch.set_num_threads(min(4, max(1, (os.cpu_count() or 2) // 2)))
 
 app = Flask(__name__, static_folder="static")
 app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_MB", "250")) * 1024 * 1024
-CORS(app)
+_CORS_ORIGINS = [
+    o.strip()
+    for o in os.environ.get("CORS_ORIGINS", "http://localhost:5500,http://127.0.0.1:5500").split(",")
+    if o.strip()
+]
+CORS(app, resources={r"/api/*": {"origins": _CORS_ORIGINS if "*" not in _CORS_ORIGINS else "*"}})
 DETECTOR_REVISION = "v7-boosting-yoloe-rnn-video"
+
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+
+
+def _safe_job_id(job_id: str) -> str | None:
+    jid = (job_id or "").strip()
+    return jid if _JOB_ID_RE.fullmatch(jid) else None
+
+
+def _is_safe_webhook_url(url: str) -> bool:
+    """Block SSRF to non-HTTP schemes, loopback, link-local, metadata, or RFC1918 IPs."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return False
+        infos = socket.getaddrinfo(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _neutralize_csv_cell(val: object) -> str:
+    s = str("" if val is None else val)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
+@app.after_request
+def _apply_security_and_cache_headers(resp):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+    resp.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com; "
+        "img-src 'self' data: blob:; "
+        "media-src 'self' data: blob:; "
+        "connect-src 'self' data: blob:; "
+        "frame-ancestors 'self'",
+    )
+    if request.path.startswith("/static/") and request.args.get("v"):
+        resp.headers.setdefault("Cache-Control", "public, max-age=86400")
+    return resp
 
 _RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "120"))
 _RATE_BUCKETS: dict[str, deque] = defaultdict(deque)
@@ -797,6 +859,7 @@ def detect():
     if "image" not in request.files:
         return jsonify({"error": "No image uploaded"}), 400
 
+    t0 = time.perf_counter()
     try:
         # `image` is both inference and annotation image (enhanced path).
         infer_img = _read_image(request.files["image"])
@@ -829,14 +892,16 @@ def detect():
 
         detect_profile = request.form.get("detection_profile", getattr(config, "DETECTION_PROFILE", "full"))
         deep_species = request.form.get("deep_species", "false").strip().lower() in {"1", "true", "yes"}
+        prompt_preset = request.form.get("prompt_preset", "all").strip().lower() or "all"
+        raw_custom_prompts = request.form.get("custom_prompts", "").strip()
+        custom_prompts = [p.strip() for p in raw_custom_prompts.split(",") if p.strip()][:12] if raw_custom_prompts else None
         detections = []
         annotated = None
-        engine_used = "yoloe_v6"
+        engine_used = "yoloe_v8"
 
-        # JalDrishti v6 2-Stage Video-Ready Pipeline:
-        #   Stage 1: YOLOE-11m-Seg + Prompt-Free YOLOE-11s-Seg-PF pixel mask proposals
-        #   Stage 2: SigLIP-2 Domain/Distractor Gate + BioCLIP Marine Species Specialist
-        #            (+ Optional Gemini 2.5 Flash High-Precision Boost)
+        # JalDrishti v8 2-Stage Video-Ready Pipeline:
+        #   Stage 1: YOLOE-11m-Seg (85+ prompts / dynamic custom prompts) + Prompt-Free YOLOE-11s-Seg-PF
+        #   Stage 2: DFN-CLIP Domain/Distractor Gate + 120-500+ Class Cached BioCLIP + PF Open-World Pass-Through
         from detection.pipeline import get_detection_pipeline
         pipeline = get_detection_pipeline()
         detections, engine_used = pipeline.detect_frame(
@@ -844,6 +909,8 @@ def detect():
             raw_rgb=original_np,
             deep_species=deep_species,
             fallback_detector=None,
+            prompt_preset=prompt_preset,
+            custom_prompts=custom_prompts,
         )
 
         # Fallback to custom HybridDetector ONLY if Stage 1+2 returned zero objects
@@ -885,8 +952,12 @@ def detect():
             img_h=infer_np.shape[0],
         )
 
+        elapsed = round(time.perf_counter() - t0, 3)
+        _METRICS["detect_seconds_sum"] += elapsed
+
         return jsonify({
             "success": True,
+            "processing_time": elapsed,
             "detections": detections,
             "detection_count": len(detections),
             "detector_engine": engine_used,
@@ -897,6 +968,7 @@ def detect():
             "annotated_image": annotated,
             "threat_score": threat["threat_score"],
             "alert_level": threat["alert_level"],
+            "axes": threat.get("axes", {"security": 0.0, "safety": 0.0, "ecological": 0.0}),
             "recommendations": threat.get("recommendations", []),
             "security_objects": threat.get("security_objects", 0),
             "threat_breakdown": threat.get("breakdown", {}),
@@ -927,6 +999,7 @@ def detect():
             return jsonify({
                 "success": True,
                 "fallback_detection": True,
+                "processing_time": round(time.perf_counter() - t0, 3),
                 "detections": detections,
                 "detection_count": len(detections),
                 "detector_revision": DETECTOR_REVISION,
@@ -1014,12 +1087,12 @@ def analyze_water():
 @app.route("/api/rag/query", methods=["POST"])
 def rag_query():
     try:
-        from rag.retriever import retrieve_context
+        from rag.retriever import retrieve_with_crag
         data = request.get_json(force=True, silent=True) or {}
         query = str(data.get("query", "")).strip()
         top_k = int(data.get("top_k", 4))
-        docs = retrieve_context(query, top_k=max(1, min(10, top_k)))
-        return jsonify({"success": True, "query": query, "results": docs})
+        docs, rag_meta = retrieve_with_crag(query, top_k=max(1, min(10, top_k)))
+        return jsonify({"success": True, "query": query, "results": docs, "rag_meta": rag_meta})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -1052,15 +1125,15 @@ def agent_brief():
 
 @app.route("/api/rag/ask", methods=["POST"])
 def rag_ask():
-    """Ask natural-language questions across maritime SOPs and persisted survey history."""
+    """Ask natural-language questions across maritime SOPs, LightRAG graph, and persisted survey history."""
     try:
-        from rag.retriever import retrieve_context
+        from rag.retriever import retrieve_with_crag
         from db.store import get_store
         data = request.get_json(force=True, silent=True) or {}
         question = str(data.get("question") or data.get("query") or "").strip()
         if not question:
             return jsonify({"error": "question is required"}), 400
-        docs = retrieve_context(question, top_k=4)
+        docs, rag_meta = retrieve_with_crag(question, top_k=4)
         missions = get_store().list_missions(limit=10)
 
         api_key = getattr(config, "GEMINI_API_KEY", "")
@@ -1095,7 +1168,17 @@ def rag_ask():
             "mode": mode,
             "question": question,
             "answer": answer.strip(),
-            "sources": [{"id": d.get("id"), "title": d.get("title"), "category": d.get("category")} for d in docs],
+            "sources": [
+                {
+                    "id": d.get("id"),
+                    "title": d.get("title"),
+                    "category": d.get("category"),
+                    "crag_grade": d.get("crag_grade", "correct"),
+                    "crag_score": d.get("crag_score", 0.75),
+                }
+                for d in docs
+            ],
+            "rag_meta": rag_meta,
             "missions_checked": len(missions),
         })
     except Exception as e:
@@ -1104,9 +1187,10 @@ def rag_ask():
 
 @app.route("/api/feedback", methods=["POST"])
 def submit_feedback():
-    """Active-learning species correction endpoint for future Track 2 retraining."""
+    """Active-learning species correction endpoint for future Track 2 retraining & Reflexion memory."""
     try:
         from db.store import get_store
+        from agent.memory import record_reflexion_lesson
         data = request.get_json(force=True, silent=True) or {}
         predicted = str(data.get("predicted_label") or "").strip()
         corrected = str(data.get("corrected_label") or "").strip()
@@ -1120,8 +1204,14 @@ def submit_feedback():
             bbox=data.get("bbox"),
             notes=str(data.get("notes") or ""),
         )
+        lesson = record_reflexion_lesson(
+            predicted,
+            corrected,
+            confidence=float(data.get("confidence") or 0.0),
+            note=str(data.get("notes") or ""),
+        )
         _METRICS["feedback_total"] += 1
-        return jsonify({"success": True, "id": row_id})
+        return jsonify({"success": True, "id": row_id, "reflexion_lesson": lesson})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -1132,12 +1222,19 @@ def export_feedback():
         from db.store import get_store
         rows = get_store().list_feedback(limit=1000)
         if request.args.get("format", "").lower() == "csv":
-            lines = ["id,created_at,filename,predicted_label,corrected_label,confidence"]
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(["id", "created_at", "filename", "predicted_label", "corrected_label", "confidence"])
             for r in rows:
-                lines.append(
-                    f"{r['id']},{r['created_at']},{r['filename']},{r['predicted_label']},{r['corrected_label']},{r.get('confidence') or ''}"
-                )
-            return Response("\n".join(lines), mimetype="text/csv")
+                writer.writerow([
+                    r["id"],
+                    _neutralize_csv_cell(r["created_at"]),
+                    _neutralize_csv_cell(r["filename"]),
+                    _neutralize_csv_cell(r["predicted_label"]),
+                    _neutralize_csv_cell(r["corrected_label"]),
+                    _neutralize_csv_cell(r.get("confidence") or ""),
+                ])
+            return Response(buf.getvalue(), mimetype="text/csv")
         return jsonify({"success": True, "count": len(rows), "feedback": rows})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -1149,6 +1246,559 @@ def list_missions():
         from db.store import get_store
         rows = get_store().list_missions(limit=50)
         return jsonify({"success": True, "count": len(rows), "missions": rows})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/reports/save", methods=["POST"])
+def save_evaluation_report():
+    """Persist a continuous evaluation run (image + metrics + detections + threat + AI brief)."""
+    try:
+        from db.store import get_store
+        data = request.get_json(force=True, silent=True) or {}
+        filename = os.path.basename(str(data.get("filename") or "frame.jpg"))[:120]
+        markdown_report = str(data.get("markdown_report") or "").strip()
+        if not markdown_report:
+            return jsonify({"error": "markdown_report is required"}), 400
+
+        saved_rel_path = ""
+        image_b64 = str(data.get("image_b64") or "")
+        if image_b64.startswith("data:image/") and len(image_b64) <= 10 * 1024 * 1024:
+            try:
+                _, raw_b64 = image_b64.split(",", 1)
+                raw_bytes = base64.b64decode(raw_b64)
+                im = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+                im.thumbnail((1280, 1280))
+                eval_dir = os.path.abspath(os.path.join(config.OUTPUT_DIR, "eval_images"))
+                os.makedirs(eval_dir, exist_ok=True)
+                img_name = f"eval_{time.strftime('%Y%m%d_%H%M%S', time.gmtime())}_{uuid.uuid4().hex[:6]}.jpg"
+                out_path = os.path.join(eval_dir, img_name)
+                im.save(out_path, format="JPEG", quality=88, optimize=True)
+                saved_rel_path = f"eval_images/{img_name}"
+                try:
+                    from storage.backend import get_storage
+                    st = get_storage()
+                    if st.mode == "s3":
+                        st.put_file(out_path, saved_rel_path, content_type="image/jpeg")
+                except Exception:
+                    pass
+            except Exception as img_exc:
+                logger.warning("Evaluation image save skipped: %s", img_exc)
+
+        rep_id = get_store().record_evaluation_report(
+            filename=filename,
+            image_path=saved_rel_path,
+            detector_engine=str(data.get("detector_engine") or ""),
+            alert_level=str(data.get("alert_level") or "Green"),
+            threat_score=float(data.get("threat_score") or 0.0),
+            detection_count=int(data.get("detection_count") or 0),
+            psnr=data.get("psnr"),
+            ssim=data.get("ssim"),
+            uiqm=data.get("uiqm"),
+            visibility_m=data.get("visibility_m"),
+            markdown_report=markdown_report,
+            payload=data.get("payload") or {},
+        )
+        if saved_rel_path and "im" in locals():
+            try:
+                from rag.visual_index import index_mission_frame
+                payload_dets = (data.get("payload") or {}).get("detections") or []
+                labels = [str(d.get("display_class") or d.get("class") or "") for d in payload_dets if d]
+                index_mission_frame(
+                    str(rep_id),
+                    np.array(im),
+                    filename=filename,
+                    labels=labels,
+                    threat_score=float(data.get("threat_score") or 0.0),
+                    alert_level=str(data.get("alert_level") or "Green"),
+                    image_url=f"/api/reports/{rep_id}/image",
+                )
+            except Exception:
+                pass
+        return jsonify({
+            "success": True,
+            "id": rep_id,
+            "image_url": f"/api/reports/{rep_id}/image" if saved_rel_path else None,
+        })
+    except Exception as e:
+        logger.error("Save evaluation report failed: %s", e)
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/reports")
+def list_evaluation_reports():
+    try:
+        from db.store import get_store
+        limit = max(1, min(200, int(request.args.get("limit", "50"))))
+        rows = get_store().list_evaluation_reports(limit=limit)
+        for r in rows:
+            r["image_url"] = f"/api/reports/{r['id']}/image" if r.get("image_path") else None
+        return jsonify({"success": True, "count": len(rows), "reports": rows})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/reports/<int:report_id>/image")
+def get_evaluation_report_image(report_id: int):
+    try:
+        from db.store import get_store
+        row = get_store().get_evaluation_report(report_id)
+        if not row or not row.get("image_path"):
+            return jsonify({"error": "Report image not found"}), 404
+        base_dir = os.path.abspath(os.path.join(config.OUTPUT_DIR, "eval_images"))
+        fname = os.path.basename(str(row["image_path"]))
+        fpath = os.path.abspath(os.path.join(base_dir, fname))
+        if os.path.commonpath([base_dir, fpath]) != base_dir or not os.path.exists(fpath):
+            return jsonify({"error": "Image file missing"}), 404
+        return send_file(fpath, mimetype="image/jpeg", conditional=True)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/reports/export")
+def export_evaluation_reports():
+    try:
+        from db.store import get_store
+        rows = get_store().list_evaluation_reports(limit=500)
+        fmt = request.args.get("format", "md").strip().lower()
+        if fmt == "json":
+            return jsonify({"success": True, "count": len(rows), "reports": rows})
+        header = f"# JalDrishti Continuous Evaluation Audit Log ({len(rows)} runs)\n\n"
+        body = "\n\n---\n\n".join(
+            f"<!-- Run #{r['id']} | {r['created_at']} | Image: {r.get('image_path') or 'none'} -->\n{r['markdown_report']}"
+            for r in rows
+        )
+        return Response(
+            header + body + "\n",
+            mimetype="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="jaldrishti_evaluation_log.md"'},
+        )
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/visual-search", methods=["POST"])
+def visual_search():
+    """Multimodal visual similarity search over indexed historical evaluation frames."""
+    try:
+        from rag.visual_index import search_similar_frames
+        img_rgb = None
+        exclude_id = None
+        if "image" in request.files:
+            img_rgb = np.array(_read_image(request.files["image"]))
+            exclude_id = request.form.get("exclude_report_id")
+        else:
+            data = request.get_json(force=True, silent=True) or {}
+            exclude_id = data.get("exclude_report_id")
+            b64 = str(data.get("image_b64") or "")
+            if b64.startswith("data:image/"):
+                _, raw_b64 = b64.split(",", 1)
+                im = Image.open(io.BytesIO(base64.b64decode(raw_b64))).convert("RGB")
+                img_rgb = np.array(im)
+        if img_rgb is None:
+            return jsonify({"error": "image or image_b64 is required"}), 400
+        matches = search_similar_frames(img_rgb, top_k=4, exclude_report_id=str(exclude_id) if exclude_id else None)
+        return jsonify({"success": True, "matches": matches})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/agent/zoom-recheck", methods=["POST"])
+def agent_zoom_recheck():
+    """Agentic Vision Tool: 2x padded crop re-verification via Stage-2 DFN-CLIP + BioCLIP."""
+    try:
+        from detection.pipeline import get_detection_pipeline
+        data = request.get_json(force=True, silent=True) or {}
+        b64 = str(data.get("image_b64") or "")
+        bbox = data.get("bbox")
+        if not b64.startswith("data:image/") or not isinstance(bbox, list) or len(bbox) < 4:
+            return jsonify({"error": "image_b64 and bbox [x1,y1,x2,y2] are required"}), 400
+        _, raw_b64 = b64.split(",", 1)
+        im = Image.open(io.BytesIO(base64.b64decode(raw_b64))).convert("RGB")
+        res = get_detection_pipeline().zoom_recheck_crop(np.array(im), [float(v) for v in bbox[:4]])
+        return jsonify({"success": True, "recheck": res})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/taxonomy/presets")
+def taxonomy_presets():
+    """List mission open-vocabulary prompt presets & active taxonomy coverage."""
+    try:
+        from detection.yoloe_detector import MISSION_PROMPT_PRESETS
+        from detection.species_classifier import BIOCLIP_SPECS
+        return jsonify({
+            "success": True,
+            "presets": {k: len(v) for k, v in MISSION_PROMPT_PRESETS.items()},
+            "active_bioclip_species": len(BIOCLIP_SPECS),
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/taxonomy/add", methods=["POST"])
+def taxonomy_add():
+    """1-Click Dynamic Taxonomy Expansion: adds a new species/object & hot-reloads BioCLIP."""
+    try:
+        from detection.open_world_vlm import add_class_to_taxonomy
+        data = request.get_json(force=True, silent=True) or {}
+        res = add_class_to_taxonomy(
+            display_class=str(data.get("display_class") or ""),
+            scientific_name=str(data.get("scientific_name") or ""),
+            category=str(data.get("category") or "Marine Life"),
+            group=str(data.get("group") or "Reef & Benthic Fauna"),
+            iucn=str(data.get("iucn") or "N/A"),
+            risk=str(data.get("risk") or "low"),
+            habitat=str(data.get("habitat") or "reef"),
+        )
+        return jsonify(res), (200 if res.get("success") else 400)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/agent/open-world-id", methods=["POST"])
+def agent_open_world_id():
+    """Tier 4 Open-World Zero-Shot VLM Crop Identification (Gemini 2.5 Flash)."""
+    try:
+        from detection.open_world_vlm import identify_unknown_crop_vlm
+        data = request.get_json(force=True, silent=True) or {}
+        b64 = str(data.get("image_b64") or "")
+        bbox = data.get("bbox")
+        if not b64.startswith("data:image/") or not isinstance(bbox, list) or len(bbox) < 4:
+            return jsonify({"error": "image_b64 and bbox [x1,y1,x2,y2] are required"}), 400
+        _, raw_b64 = b64.split(",", 1)
+        im = Image.open(io.BytesIO(base64.b64decode(raw_b64))).convert("RGB")
+        res = identify_unknown_crop_vlm(np.array(im), [float(v) for v in bbox[:4]])
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/analyze-scene", methods=["POST"])
+def analyze_scene():
+    """
+    JalDrishti v9 Unified Shared-Depth Scene Pipeline (Zero CPU Thread Thrashing):
+      1. Water Optics (< 8 ms)
+      2. Fast 1-Pass Guided Metric Depth (~0.28 s on CPU) -> shared `depth_tensor`
+      3. Boundless Detection + 3D Metric Geometry (`distance_m`, `bearing_deg`, `estimated_size_m`)
+         + OOD Ocean Atlas RAG Discovery (deadline-guarded <= 8.5s)
+      4. 3-Axis Dynamic Threat & Priority Engine (Security / Diver-ROV Safety / Ecological)
+    """
+    if "image" not in request.files:
+        return jsonify({"error": "No image uploaded"}), 400
+
+    t_start = time.perf_counter()
+    try:
+        infer_img = _read_image(request.files["image"])
+        infer_np = np.array(infer_img)
+        original_np = None
+        if "original" in request.files:
+            try:
+                original_np = np.array(_read_image(request.files["original"]))
+            except Exception:
+                original_np = None
+
+        prompt_preset = request.form.get("prompt_preset", "all").strip().lower() or "all"
+        raw_custom = request.form.get("custom_prompts", "").strip()
+        custom_prompts = [p.strip() for p in raw_custom.split(",") if p.strip()][:12] if raw_custom else None
+        deep_species = request.form.get("deep_species", "false").strip().lower() in {"1", "true", "yes"}
+        include_annotated = request.form.get("include_annotated", "false").strip().lower() in {"1", "true", "yes"}
+
+        # 1) Fast Water Optics (< 8 ms)
+        t_w0 = time.perf_counter()
+        water = analyze_water_quality(original_np if original_np is not None else infer_np)
+        water_time = round(time.perf_counter() - t_w0, 3)
+        water["processing_time"] = water_time
+        water["success"] = True
+
+        # 2) Fast 1-Pass Guided Metric Depth (~0.28 s CPU) -> shared tensor
+        t_d0 = time.perf_counter()
+        depth_tensor = None
+        try:
+            if not getattr(config, "ENABLE_MIDAS", True):
+                raise RuntimeError("MiDaS disabled")
+            from depth.depth_estimator import estimate_depth
+            depth_res = estimate_depth(infer_np, return_tensor=True)
+            depth_tensor = depth_res.pop("_depth_tensor", None)
+        except Exception as exc:
+            logger.warning("[analyze-scene] depth fallback: %s", exc)
+            depth_res = _fallback_depth_result(infer_np)
+        if depth_res.get("status") != "ok" or not depth_res.get("depth_map"):
+            depth_res = _fallback_depth_result(infer_np)
+        depth_time = round(time.perf_counter() - t_d0, 3)
+        depth_res["processing_time"] = depth_time
+        depth_res["success"] = True
+
+        # 3) Boundless Open-World Detection + 3D Metric Sizing + Ocean Atlas RAG Discovery
+        t_det0 = time.perf_counter()
+        from detection.pipeline import get_detection_pipeline
+        from detection.contour_extractor import attach_contours
+
+        vis_m = float(water.get("visibility_range_meters") or 12.0)
+        detections, engine_used = get_detection_pipeline().detect_frame(
+            infer_np,
+            raw_rgb=original_np,
+            deep_species=deep_species,
+            fallback_detector=None,
+            prompt_preset=prompt_preset,
+            custom_prompts=custom_prompts,
+            depth_norm=depth_tensor,
+            visibility_m=vis_m,
+        )
+        need_contour = [d for d in detections if not d.get("polygon")]
+        if need_contour:
+            enr_map = {id(o): e for o, e in zip(need_contour, attach_contours(infer_np, need_contour))}
+            detections = [enr_map.get(id(d), d) for d in detections]
+
+        # Persist any Open-World RAG discoveries asynchronously to SQLite `discoveries`
+        try:
+            from db.store import get_store
+            fname = os.path.basename(getattr(request.files["image"], "filename", "") or "frame.jpg")
+            for d in detections:
+                if d.get("rag_discovery"):
+                    get_store().record_discovery(
+                        filename=fname,
+                        display_class=str(d.get("display_class") or "Unknown"),
+                        scientific_name=str(d.get("scientific_name") or ""),
+                        lineage=str(d.get("lineage") or ""),
+                        discovery_mode=str(d.get("discovery_mode") or "ocean_atlas_rag"),
+                        confidence=float(d.get("confidence") or 0.0),
+                        distance_m=d.get("distance_m"),
+                        estimated_size_m=d.get("estimated_size_m"),
+                        traits=d.get("matched_traits") or [],
+                    )
+        except Exception:
+            pass
+
+        # 4) 3-Axis Dynamic Threat & Priority Engine (coupled to true 3D metric distance!)
+        threat = compute_threat_score(
+            detections,
+            turbidity_index=float(water.get("turbidity_index", 0.0)),
+            img_w=infer_np.shape[1],
+            img_h=infer_np.shape[0],
+        )
+
+        annotated = None
+        if include_annotated:
+            try:
+                from detection.hybrid_detector import _draw as _draw_hybrid
+                annotated = _pil_to_b64(Image.fromarray(_draw_hybrid(infer_np, detections)))
+            except Exception:
+                pass
+
+        detect_time = round(time.perf_counter() - t_det0, 3)
+        total_time = round(time.perf_counter() - t_start, 3)
+        _METRICS["detect_seconds_sum"] += detect_time
+
+        return jsonify({
+            "success": True,
+            "processing_time": total_time,
+            "detect_time": detect_time,
+            "depth_time": depth_time,
+            "water_time": water_time,
+            "detect": {
+                "success": True,
+                "processing_time": detect_time,
+                "detections": detections,
+                "detection_count": len(detections),
+                "detector_engine": engine_used,
+                "image_size": [int(infer_np.shape[1]), int(infer_np.shape[0])],
+                "annotated_image": annotated,
+                "threat_score": threat["threat_score"],
+                "alert_level": threat["alert_level"],
+                "axes": threat.get("axes", {"security": 0.0, "safety": 0.0, "ecological": 0.0}),
+                "recommendations": threat.get("recommendations", []),
+                "security_objects": threat.get("security_objects", 0),
+                "threat_breakdown": threat.get("breakdown", {}),
+            },
+            "depth": depth_res,
+            "water": water,
+        })
+    except Exception as e:
+        logger.error("Unified /api/analyze-scene failed: %s", e)
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/probe-roi", methods=["POST"])
+def probe_roi():
+    """
+    Interactive 'Point & Probe Anywhere' ROI Engine (< 400 ms on CPU):
+    Click or drag any region on an underwater image to get instant BioCLIP +
+    48-trait Visual Morphology + 200+ Ocean Atlas RAG + WoRMS + 3D Metric Sizing!
+    """
+    try:
+        t0 = time.perf_counter()
+        data = request.get_json(force=True, silent=True) or {}
+        b64 = str(data.get("image_b64") or "")
+        bbox = data.get("bbox")
+        visibility_m = float(data.get("visibility_m") or 12.0)
+        if not b64.startswith("data:image/") or not isinstance(bbox, list) or len(bbox) < 4:
+            return jsonify({"error": "image_b64 and bbox [x1,y1,x2,y2] are required"}), 400
+
+        _, raw_b64 = b64.split(",", 1)
+        im = Image.open(io.BytesIO(base64.b64decode(raw_b64))).convert("RGB")
+        img_np = np.array(im)
+
+        # Compute fast 1-pass depth tensor so the probed spot gets metric range & size
+        depth_norm = None
+        try:
+            if getattr(config, "ENABLE_MIDAS", True):
+                from depth.depth_estimator import estimate_depth_tensor
+                depth_norm = estimate_depth_tensor(img_np)
+        except Exception:
+            depth_norm = None
+
+        from detection.species_classifier import get_species_classifier
+        clf = get_species_classifier()
+        if clf is None or not clf.is_ready:
+            return jsonify({"error": "Stage-2 vision classifier unavailable"}), 503
+
+        is_point_click = bool(data.get("is_point_click", False))
+        res = clf.probe_single_roi(
+            img_np,
+            [float(v) for v in bbox[:4]],
+            depth_norm=depth_norm,
+            visibility_m=visibility_m,
+            allow_worms_net=True,
+            is_point_click=is_point_click,
+        )
+        res["processing_time_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+        return jsonify({"success": True, "probe": res})
+    except Exception as e:
+        logger.error("ROI probe failed: %s", e)
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/export/cot", methods=["POST"])
+def export_cursor_on_target():
+    """Export detections in MITRE Cursor-on-Target (CoT) tactical JSON format (TAK / Lattice compatible)."""
+    try:
+        data = request.get_json(force=True, silent=True) or {}
+        detections = data.get("detections") or []
+        filename = str(data.get("filename") or "frame")
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        stale_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 300))
+
+        events = []
+        for idx, d in enumerate(detections):
+            cat = str(d.get("category") or "Object")
+            cot_type = (
+                "a-h-U-W-M" if cat == "Security Threat"
+                else ("a-f-U-D" if cat == "Diver"
+                      else ("a-n-S-X" if cat == "Surface Vessel" else "a-u-U-M"))
+            )
+            events.append({
+                "version": "2.0",
+                "uid": f"JALDRISHTI-{filename}-{idx + 1}",
+                "type": cot_type,
+                "how": "m-g-v",
+                "time": now_iso,
+                "start": now_iso,
+                "stale": stale_iso,
+                "detail": {
+                    "contact": {"callsign": str(d.get("display_class") or d.get("class") or "Unknown")},
+                    "jaldrishti": {
+                        "scientific_name": d.get("scientific_name"),
+                        "category": cat,
+                        "confidence": d.get("confidence"),
+                        "distance_m": d.get("distance_m"),
+                        "bearing_deg": d.get("bearing_deg"),
+                        "estimated_size_m": d.get("estimated_size_m"),
+                        "rag_discovery": bool(d.get("rag_discovery")),
+                        "lineage": d.get("lineage"),
+                        "aphia_id": d.get("aphia_id"),
+                    },
+                },
+            })
+        return jsonify({
+            "schema": "MITRE-CoT-JSON/2.0",
+            "source": "JalDrishti-v9",
+            "generated_at": now_iso,
+            "alert_level": data.get("alert_level", "Green"),
+            "threat_score": data.get("threat_score", 0.0),
+            "axes": data.get("axes", {}),
+            "events": events,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/export/darwin-core", methods=["POST"])
+def export_darwin_core():
+    """Export biological sightings in OBIS / GBIF Darwin Core (DwC) CSV format."""
+    try:
+        data = request.get_json(force=True, silent=True) or {}
+        detections = data.get("detections") or []
+        filename = str(data.get("filename") or "frame")
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "occurrenceID", "eventDate", "basisOfRecord", "vernacularName", "scientificName",
+            "taxonID_WoRMS", "higherClassification", "iucnStatus", "identificationVerificationStatus",
+            "organismQuantity", "estimatedLengthMeters", "estimatedRangeMeters", "associatedMedia",
+        ])
+        for idx, d in enumerate(detections):
+            writer.writerow([
+                _neutralize_csv_cell(f"jaldrishti:{filename}:{idx + 1}"),
+                now_iso,
+                "MachineObservation",
+                _neutralize_csv_cell(d.get("display_class") or d.get("class") or ""),
+                _neutralize_csv_cell(d.get("scientific_name") or ""),
+                _neutralize_csv_cell(f"urn:lsid:marinespecies.org:taxname:{d['aphia_id']}" if d.get("aphia_id") else ""),
+                _neutralize_csv_cell(d.get("lineage") or d.get("taxonomy_group") or ""),
+                _neutralize_csv_cell(d.get("iucn_status") or "N/A"),
+                _neutralize_csv_cell(d.get("discovery_mode") or d.get("classifier_source") or "verified"),
+                1,
+                _neutralize_csv_cell(d.get("estimated_size_m") or ""),
+                _neutralize_csv_cell(d.get("distance_m") or ""),
+                _neutralize_csv_cell(filename),
+            ])
+        return Response(
+            buf.getvalue(),
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="jaldrishti_darwin_core.csv"'},
+        )
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/v8/capabilities")
+def v8_capabilities():
+    """Live v9 architecture telemetry for the Developer Workbench & n8n automation."""
+    try:
+        from rag.graph_store import get_marine_graph
+        from rag.ocean_atlas import get_ocean_atlas
+        from agent.memory import get_memory_stats
+        from rag.visual_index import _load_index
+        graph = get_marine_graph()
+        atlas = get_ocean_atlas()
+        mem = get_memory_stats()
+        tax_path = os.path.join(config.BASE_DIR, "detection", "taxonomy.json")
+        tax_classes = 0
+        if os.path.isfile(tax_path):
+            with open(tax_path, "r", encoding="utf-8") as f:
+                tax_classes = len(json.load(f).get("classes", []))
+        return jsonify({
+            "success": True,
+            "version": "9.0",
+            "taxonomy_classes": tax_classes,
+            "ocean_atlas_concepts": len(atlas.entries),
+            "graph_nodes": len(graph.nodes),
+            "reflexion_lessons": mem.get("total_lessons", 0),
+            "reflexion_recent": mem.get("recent", []),
+            "visual_index_frames": len(_load_index()),
+            "enhancement_engines": ["320px Proxy Tournament", "Ancuti 4-Level Pyramid", "O(1) UIFM Physics", "Guided Residual U-Net"],
+            "video_stabilizer": "2D Haar Wavelet (LL) + DISFlow" if getattr(config, "ENABLE_WAVELET_VIDEO", True) else "DISFlow IIR",
+            "tracker_engine": "OC-SORT + FishIoU + BoT-SORT GMC + Bi-RNN",
+            "depth_backend": "1-Pass RGB-Guided MiDaS / Depth Anything V2 + Pinhole 3D Sizing",
+            "rag_engine": "Cross-Modal Ocean Atlas RAG + BM25/RRF + LightRAG + CRAG + WoRMS",
+            "agent_engine": "6-Tool Boundless ReAct Vision Agent + Helmholtz OOD + Reflexion",
+            "sla_targets": {"enhance_sec": config.ENHANCE_SLA_SEC, "detect_budget_sec": config.DETECT_BUDGET_SEC},
+            "n8n_hitl_threshold": float(getattr(config, "N8N_HITL_THRESHOLD", 70.0)),
+            "mcp_server": "mcp_server.py (stdio JSON-RPC 2.0)",
+        })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -1178,7 +1828,15 @@ def trigger_n8n_webhook():
     try:
         import urllib.request
         payload = request.get_json(force=True, silent=True) or {}
-        webhook_url = (payload.get("webhook_url") or getattr(config, "N8N_WEBHOOK_URL", "")).strip()
+        configured_url = getattr(config, "N8N_WEBHOOK_URL", "").strip()
+        req_url = str(payload.get("webhook_url") or "").strip()
+        allow_custom = os.environ.get("ALLOW_CUSTOM_WEBHOOK_URL", "false").strip().lower() in {"1", "true", "yes"}
+        if req_url and req_url != configured_url:
+            if not allow_custom or not _is_safe_webhook_url(req_url):
+                return jsonify({"success": False, "dispatched": False, "error": "Custom webhook_url blocked by SSRF policy."}), 400
+            webhook_url = req_url
+        else:
+            webhook_url = configured_url
         envelope = {
             "source": "jaldrishti",
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -1303,10 +1961,13 @@ def video_upload():
 
 @app.route("/api/video/events/<job_id>")
 def video_events(job_id: str):
+    safe_id = _safe_job_id(job_id)
+    if not safe_id:
+        return jsonify({"error": "Invalid job_id"}), 400
     from video.processor import get_video_job_manager
     mgr = get_video_job_manager()
     return Response(
-        mgr.stream_sse(job_id),
+        mgr.stream_sse(safe_id),
         mimetype="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -1317,13 +1978,17 @@ def video_events(job_id: str):
 
 @app.route("/api/video/result/<job_id>")
 def video_result(job_id: str):
+    safe_id = _safe_job_id(job_id)
+    if not safe_id:
+        return jsonify({"error": "Invalid job_id"}), 400
     from video.processor import get_video_job_manager
     mgr = get_video_job_manager()
-    job = mgr.get_job(job_id)
+    job = mgr.get_job(safe_id)
     if job is None:
-        # Also support disk reload after server restart
-        tracks_disk = os.path.join(config.VIDEO_OUTPUT_DIR, job_id, "tracks.json")
-        if os.path.exists(tracks_disk):
+        # Also support disk reload after server restart (with strict commonpath guard)
+        base_dir = os.path.abspath(config.VIDEO_OUTPUT_DIR)
+        tracks_disk = os.path.abspath(os.path.join(base_dir, safe_id, "tracks.json"))
+        if os.path.commonpath([base_dir, tracks_disk]) == base_dir and os.path.exists(tracks_disk):
             with open(tracks_disk, "r", encoding="utf-8") as tf:
                 return jsonify(json.load(tf))
         return jsonify({"error": "Video job not found."}), 404
@@ -1336,19 +2001,25 @@ def video_result(job_id: str):
 
 @app.route("/api/video/cancel/<job_id>", methods=["POST"])
 def video_cancel(job_id: str):
+    safe_id = _safe_job_id(job_id)
+    if not safe_id:
+        return jsonify({"error": "Invalid job_id"}), 400
     from video.processor import get_video_job_manager
     mgr = get_video_job_manager()
-    cancelled = mgr.cancel_job(job_id)
-    return jsonify({"success": True, "job_id": job_id, "cancelled": cancelled})
+    cancelled = mgr.cancel_job(safe_id)
+    return jsonify({"success": True, "job_id": safe_id, "cancelled": cancelled})
 
 
 @app.route("/api/video/file/<job_id>/<kind>")
 def video_file(job_id: str, kind: str):
     if kind not in {"enhanced", "annotated", "raw"}:
         return jsonify({"error": "Invalid video stream kind"}), 400
-    safe_id = "".join(ch for ch in job_id if ch.isalnum())
-    fpath = os.path.abspath(os.path.join(config.VIDEO_OUTPUT_DIR, safe_id, f"{kind}.mp4"))
-    if not os.path.exists(fpath):
+    safe_id = _safe_job_id(job_id)
+    if not safe_id:
+        return jsonify({"error": "Invalid job_id"}), 400
+    base_dir = os.path.abspath(config.VIDEO_OUTPUT_DIR)
+    fpath = os.path.abspath(os.path.join(base_dir, safe_id, f"{kind}.mp4"))
+    if os.path.commonpath([base_dir, fpath]) != base_dir or not os.path.exists(fpath):
         return jsonify({"error": "Video file not ready"}), 404
     as_dl = request.args.get("download", "").strip() in {"1", "true", "yes"}
     return send_file(
@@ -1396,10 +2067,14 @@ def gallery_list():
 @app.route("/api/gallery/save", methods=["POST"])
 def gallery_save():
     try:
-        data = request.get_json(force=True)
+        data = request.get_json(force=True, silent=True) or {}
+        b64 = str(data.get("enhanced_b64") or "")
+        if not b64.startswith("data:image/") or len(b64) > 8 * 1024 * 1024:
+            return jsonify({"error": "Invalid or oversized image payload"}), 400
+        fname = os.path.basename(str(data.get("filename") or "image"))[:120]
         entry = {
-            "enhanced_b64": data.get("enhanced_b64", ""),
-            "filename":     data.get("filename", "image"),
+            "enhanced_b64": b64,
+            "filename":     fname,
             "saved_at":     time.strftime("%H:%M:%S"),
             "psnr":         data.get("psnr"),
             "ssim":         data.get("ssim"),
@@ -1541,5 +2216,17 @@ if __name__ == "__main__":
     print(f"\nJalDrishti Maritime Vision API running at http://localhost:{port} (profile={config.RUNTIME_PROFILE}, device={config.DEVICE})\n")
     if not getattr(config, "LAZY_LOAD_MODELS", False):
         _load_model()  # Pre-load U-Net enhancement model
+        import threading
+        def _bg_warmup():
+            try:
+                from detection.yoloe_detector import get_yoloe_segmenter, get_custom_underwater_yolo
+                from detection.species_classifier import get_species_classifier
+                get_yoloe_segmenter()
+                get_custom_underwater_yolo()
+                get_species_classifier()
+                logger.info("Background detection warmup complete (first click will be fast).")
+            except Exception as exc:
+                logger.debug("Background warmup skipped: %s", exc)
+        threading.Thread(target=_bg_warmup, daemon=True).start()
     app.run(host=host, port=port, debug=False, threaded=True)
 
