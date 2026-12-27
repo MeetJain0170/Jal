@@ -286,22 +286,43 @@ class UnderwaterVideoTracker:
         matched_tids: set = set()
         matched_pidxs: set = set()
 
+        def _fish_iou(tb: List[float], pb: List[float], expand: float = 0.20) -> float:
+            """
+            MFT25 / SU-T FishIoU: expands both boxes by 20% around center to handle
+            fast erratic non-linear darting of underwater fish between keyframes.
+            """
+            tw, th = max(1.0, tb[2] - tb[0]), max(1.0, tb[3] - tb[1])
+            pw, ph = max(1.0, pb[2] - pb[0]), max(1.0, pb[3] - pb[1])
+            tb_e = [tb[0] - tw * expand, tb[1] - th * expand, tb[2] + tw * expand, tb[3] + th * expand]
+            pb_e = [pb[0] - pw * expand, pb[1] - ph * expand, pb[2] + pw * expand, pb[3] + ph * expand]
+            return _bbox_iou(tb_e, pb_e)
+
         def _match_subset(p_subset: List[int], t_subset: List[int], min_iou: float) -> None:
             if not p_subset or not t_subset:
                 return
             cost = np.ones((len(t_subset), len(p_subset)), dtype=np.float32)
             diag = max(1.0, float(np.hypot(img_w, img_h)))
             for r, tid in enumerate(t_subset):
-                tb = self._active[tid].bbox
+                tr_obj = self._active[tid]
+                tb = tr_obj.bbox
                 tcx, tcy = 0.5 * (tb[0] + tb[2]), 0.5 * (tb[1] + tb[3])
+                v_norm = float(np.hypot(tr_obj.vx, tr_obj.vy))
                 for c, pi in enumerate(p_subset):
                     pb = proposals[pi]["bbox"]
                     iou = _bbox_iou(tb, pb)
+                    fiou = _fish_iou(tb, pb, expand=0.20)
                     pcx, pcy = 0.5 * (pb[0] + pb[2]), 0.5 * (pb[1] + pb[3])
-                    dist_n = float(np.hypot(pcx - tcx, pcy - tcy)) / diag
-                    # Combined IoU + stronger center-proximity score keeps small fast reef fish locked
-                    score = iou + max(0.0, 0.22 - dist_n * 1.35)
-                    cost[r, c] = 1.0 - min(1.0, score)
+                    dx, dy = pcx - tcx, pcy - tcy
+                    dist_n = float(np.hypot(dx, dy)) / diag
+                    # OC-SORT Observation-Centric Velocity Direction Consistency bonus
+                    dir_bonus = 0.0
+                    d_norm = float(np.hypot(dx, dy))
+                    if v_norm > 1.5 and d_norm > 1.5:
+                        cos_sim = (tr_obj.vx * dx + tr_obj.vy * dy) / (v_norm * d_norm)
+                        dir_bonus = max(-0.06, min(0.10, cos_sim * 0.10))
+                    # Combined FishIoU + standard IoU + OC-SORT direction + center proximity
+                    score = 0.55 * iou + 0.45 * fiou + max(0.0, 0.22 - dist_n * 1.35) + dir_bonus
+                    cost[r, c] = 1.0 - min(1.0, max(0.0, score))
 
             r_ind, c_ind = linear_sum_assignment(cost)
             for r, c in zip(r_ind, c_ind):

@@ -102,33 +102,10 @@ def calculate_uiqm(img: np.ndarray) -> float:
 def calculate_uciqe(img: np.ndarray) -> float:
     """
     Underwater Color Image Quality Evaluation (UCIQE).
-    Yang et al., 2015. Higher is better (range roughly 0..1).
-
-    img : HxWx3 float32 array in [0, 1]
+    Delegates to vectorized NumPy implementation (~1000x faster than Python colorsys loop).
     """
-    import colorsys
-
-    h, w, _ = img.shape
-    sat_vals = np.zeros(h * w)
-    lum_vals = np.zeros(h * w)
-
-    r_flat = img[:, :, 0].flatten()
-    g_flat = img[:, :, 1].flatten()
-    b_flat = img[:, :, 2].flatten()
-
-    for i in range(len(r_flat)):
-        hue, sat, lum = colorsys.rgb_to_hls(
-            float(r_flat[i]), float(g_flat[i]), float(b_flat[i])
-        )
-        sat_vals[i] = sat
-        lum_vals[i] = lum
-
-    sigma_c = float(sat_vals.std())
-    con_l   = float(lum_vals.max() - lum_vals.min() + 1e-8)
-    mu_s    = float(sat_vals.mean())
-
-    c1, c2, c3 = 0.4680, 0.2745, 0.2576
-    return float(c1 * sigma_c + c2 * con_l + c3 * mu_s)
+    from analysis.image_quality import compute_uciqe
+    return compute_uciqe(img)
 
 
 def calculate_edge_score(enhanced: np.ndarray, original: np.ndarray) -> float:

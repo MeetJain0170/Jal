@@ -289,8 +289,41 @@ class TemporalVideoEnhancer:
 
         lab = cv2.cvtColor(enh_rgb, cv2.COLOR_RGB2LAB)
         curr_l = lab[:, :, 0].astype(np.float32)
-        alpha = self.flow_blend_weight * occ_gate
-        stabilized_l = (1.0 - alpha) * curr_l + alpha * warped_prev_l.astype(np.float32)
+        prev_l = warped_prev_l.astype(np.float32)
+
+        if getattr(config, "ENABLE_WAVELET_VIDEO", True) and h >= 4 and w >= 4:
+            # WaterWave (arXiv Dec 2025) 1-level 2D Haar Wavelet Temporal Consistency:
+            # smooth low-frequency illumination (LL) strongly to kill brightness/caustic
+            # flicker while preserving high-frequency edges (LH, HL, HH) so moving fish stay razor sharp.
+            eh, ew = h - (h % 2), w - (w % 2)
+            c00 = curr_l[0:eh:2, 0:ew:2]
+            c01 = curr_l[0:eh:2, 1:ew:2]
+            c10 = curr_l[1:eh:2, 0:ew:2]
+            c11 = curr_l[1:eh:2, 1:ew:2]
+            c_ll = 0.25 * (c00 + c01 + c10 + c11)
+            c_lh = 0.25 * (c00 - c01 + c10 - c11)
+            c_hl = 0.25 * (c00 + c01 - c10 - c11)
+            c_hh = 0.25 * (c00 - c01 - c10 + c11)
+
+            p00 = prev_l[0:eh:2, 0:ew:2]
+            p01 = prev_l[0:eh:2, 1:ew:2]
+            p10 = prev_l[1:eh:2, 0:ew:2]
+            p11 = prev_l[1:eh:2, 1:ew:2]
+            p_ll = 0.25 * (p00 + p01 + p10 + p11)
+
+            occ_half = occ_gate[0:eh:2, 0:ew:2]
+            alpha_ll = np.clip(self.flow_blend_weight * 1.35 * occ_half, 0.0, 0.48)
+            s_ll = (1.0 - alpha_ll) * c_ll + alpha_ll * p_ll
+
+            stabilized_l = curr_l.copy()
+            stabilized_l[0:eh:2, 0:ew:2] = s_ll + c_lh + c_hl + c_hh
+            stabilized_l[0:eh:2, 1:ew:2] = s_ll - c_lh + c_hl - c_hh
+            stabilized_l[1:eh:2, 0:ew:2] = s_ll + c_lh - c_hl - c_hh
+            stabilized_l[1:eh:2, 1:ew:2] = s_ll - c_lh - c_hl + c_hh
+        else:
+            alpha = self.flow_blend_weight * occ_gate
+            stabilized_l = (1.0 - alpha) * curr_l + alpha * prev_l
+
         lab[:, :, 0] = np.clip(stabilized_l, 0, 255).astype(np.uint8)
         return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), True
 

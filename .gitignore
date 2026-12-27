@@ -22,9 +22,13 @@ outputs/results/
 outputs/videos/
 outputs/gallery/
 outputs/incidents/
+outputs/eval_images/
 outputs/*.db
 outputs/checkpoints/checkpoint_epoch_*.pth
 outputs/checkpoints/best_model.ckpt
+outputs/checkpoints/*.pt
+outputs/reflexion_memory.json
+outputs/visual_index.json
 static/best_model*
 
 # Ultralytics / YOLO exports & caches

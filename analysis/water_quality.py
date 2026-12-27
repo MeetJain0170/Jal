@@ -184,7 +184,13 @@ def classify_environment(img, vis, turb, att):
 # ------------------------------------------------------------------------------
 
 def analyze_water_quality(img_np):
-    img = img_np.astype(np.float32) / 255.0
+    h, w = img_np.shape[:2]
+    if max(h, w) > 480:
+        sc = 480.0 / float(max(h, w))
+        img_work = cv2.resize(img_np, (max(32, int(w * sc)), max(32, int(h * sc))), interpolation=cv2.INTER_AREA)
+    else:
+        img_work = img_np
+    img = img_work.astype(np.float32) / 255.0
 
     turb = estimate_turbidity(img)
     vis  = estimate_visibility(img)

@@ -35,6 +35,14 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if not os.environ.get("HF_HOME"):
     os.environ["HF_HOME"] = os.path.join(BASE_DIR, ".cache", "huggingface")
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+# Skip Hugging Face Hub HEAD network round-trips when DFN2B-CLIP + BioCLIP are already cached locally
+_hf_hub = os.path.join(os.environ["HF_HOME"], "hub")
+if (
+    not os.environ.get("HF_HUB_OFFLINE")
+    and os.path.isdir(os.path.join(_hf_hub, "models--apple--DFN2B-CLIP-ViT-B-16"))
+    and os.path.isdir(os.path.join(_hf_hub, "models--imageomics--bioclip"))
+):
+    os.environ["HF_HUB_OFFLINE"] = "1"
 
 # ── Runtime / Server configuration ───────────────────────────────────────────
 HOST = os.environ.get("HOST", "0.0.0.0")
@@ -58,6 +66,28 @@ MAX_ENHANCE_SIDE = _env_int(
 )
 # Depth estimation (set false to force ultra-fast heuristic depth on low-RAM hosts)
 ENABLE_MIDAS = _env_bool("ENABLE_MIDAS", True)
+# v8 Depth backend: "auto" (prefers Depth Anything V2 if cached/installed, else tiled MiDaS_small),
+# "depth_anything_v2", or "midas"
+DEPTH_BACKEND = os.environ.get("DEPTH_BACKEND", "auto").strip().lower()
+DEPTH_ANYTHING_MODEL_ID = os.environ.get(
+    "DEPTH_ANYTHING_MODEL_ID", "depth-anything/Depth-Anything-V2-Small-hf"
+).strip()
+
+# v8/v9 Enhancement, Graph-CRAG, Multi-Agent, Boundless OOD & Latency SLA flags
+ENABLE_PHYSICS_ENHANCE = _env_bool("ENABLE_PHYSICS_ENHANCE", True)
+ENABLE_WAVELET_VIDEO = _env_bool("ENABLE_WAVELET_VIDEO", True)
+ENABLE_GRAPH_RAG = _env_bool("ENABLE_GRAPH_RAG", True)
+ENABLE_VISION_AGENT = _env_bool("ENABLE_VISION_AGENT", True)
+N8N_HITL_THRESHOLD = float(os.environ.get("N8N_HITL_THRESHOLD", "70.0"))
+
+# v9 Hard Latency SLAs & Boundless Open-World RAG Discovery
+ENHANCE_SLA_SEC = float(os.environ.get("ENHANCE_SLA_SEC", "1.0"))
+DETECT_BUDGET_SEC = float(os.environ.get("DETECT_BUDGET_SEC", "8.5"))
+CAMERA_HFOV_DEG = float(os.environ.get("CAMERA_HFOV_DEG", "72.0"))
+ENABLE_OOD_RAG_DISCOVERY = _env_bool("ENABLE_OOD_RAG_DISCOVERY", True)
+ENABLE_WORMS_LOOKUP = _env_bool("ENABLE_WORMS_LOOKUP", True)
+WORMS_TIMEOUT_SEC = float(os.environ.get("WORMS_TIMEOUT_SEC", "1.2"))
+OOD_MARGIN_THRESH = float(os.environ.get("OOD_MARGIN_THRESH", "0.065"))
 
 # Segmentation, Open-Vocab YOLOE, Specialist Species Classifier & Agentic/n8n
 ENABLE_YOLOE_SEGMENTER = _env_bool("ENABLE_YOLOE_SEGMENTER", True)
@@ -80,10 +110,10 @@ BIOCLIP_MODEL_ID = os.environ.get("BIOCLIP_MODEL_ID", "hf-hub:imageomics/bioclip
 ENABLE_BIOCLIP = _env_bool("ENABLE_BIOCLIP", not _IS_LOW_MEM)
 
 # Optional MBARI FathomNet/megalodon-2024-yolov11 universal marine proposer
-# "auto" activates automatically in balanced/full profiles whenever weights exist locally.
+# Heavy YOLO11x (~56M params): auto-enables on CUDA GPU or "full" profile; off on CPU balanced/cloud for fast latency.
 ENABLE_FATHOMNET_PROPOSER = os.environ.get(
     "ENABLE_FATHOMNET_PROPOSER",
-    "false" if _IS_LOW_MEM else "auto",
+    "auto" if (torch.cuda.is_available() or RUNTIME_PROFILE == "full") else "false",
 ).strip().lower()
 FATHOMNET_REPO_ID = os.environ.get("FATHOMNET_REPO_ID", "FathomNet/megalodon-2024-yolov11")
 FATHOMNET_WEIGHTS_FILE = os.environ.get("FATHOMNET_WEIGHTS_FILE", "mbari-megalodon-yolo11x.pt")
@@ -117,11 +147,17 @@ for _d in [OUTPUT_DIR, CHECKPOINT_DIR, RESULTS_DIR, LOGS_DIR, GALLERY_DIR]:
 CUSTOM_UNDERWATER_YOLO = os.environ.get(
     "CUSTOM_UNDERWATER_YOLO", os.path.join(CHECKPOINT_DIR, "underwater_yolo.pt")
 )
-UNDERWATER_YOLO_URL = os.environ.get("UNDERWATER_YOLO_URL", "").strip()
+UNDERWATER_YOLO_URL = os.environ.get(
+    "UNDERWATER_YOLO_URL",
+    "https://huggingface.co/Meet-Jain-0170/JalDrishti/resolve/main/checkpoints/underwater_yolo.pt",
+).strip()
 CLIP_PROBE_PATH = os.environ.get(
     "CLIP_PROBE_PATH", os.path.join(CHECKPOINT_DIR, "clip_probe.pt")
 )
-CLIP_PROBE_URL = os.environ.get("CLIP_PROBE_URL", "").strip()
+CLIP_PROBE_URL = os.environ.get(
+    "CLIP_PROBE_URL",
+    "https://huggingface.co/Meet-Jain-0170/JalDrishti/resolve/main/checkpoints/clip_probe.pt",
+).strip()
 
 # ── Model architecture ───────────────────────────────────────────────────────
 IMAGE_HEIGHT       = 256
