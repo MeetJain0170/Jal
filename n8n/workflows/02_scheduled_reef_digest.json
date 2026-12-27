@@ -1,0 +1,33 @@
+{
+  "name": "JalDrishti v8 — Weekly Ecological MaxN & Water Quality Digest",
+  "nodes": [
+    {
+      "parameters": {"rule": {"interval": [{"field": "weeks", "weeksInterval": 1}]}},
+      "id": "cron-weekly",
+      "name": "Weekly Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {"url": "http://jaldrishti:5500/api/reports?limit=50", "method": "GET"},
+      "id": "fetch-reports",
+      "name": "Fetch Audit Reports",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {"url": "http://jaldrishti:5500/api/v8/capabilities", "method": "GET"},
+      "id": "fetch-caps",
+      "name": "Fetch System Telemetry",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [720, 300]
+    }
+  ],
+  "connections": {
+    "Weekly Schedule Trigger": {"main": [[{"node": "Fetch Audit Reports", "type": "main", "index": 0}]]},
+    "Fetch Audit Reports": {"main": [[{"node": "Fetch System Telemetry", "type": "main", "index": 0}]]}
+  }
+}

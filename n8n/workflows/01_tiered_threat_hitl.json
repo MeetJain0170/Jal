@@ -1,0 +1,91 @@
+{
+  "name": "JalDrishti v8 — Tiered Risk & Red HITL Approval Gate",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "jaldrishti-hitl-alert",
+        "responseMode": "onReceived"
+      },
+      "id": "webhook-trigger",
+      "name": "JalDrishti Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "number": [{"value1": "={{ $json.threat_score }}", "operation": "largerEqual", "value2": 70}]
+              },
+              "renameOutput": true,
+              "outputKey": "RED_HITL_GATE"
+            },
+            {
+              "conditions": {
+                "number": [{"value1": "={{ $json.threat_score }}", "operation": "largerEqual", "value2": 30}]
+              },
+              "renameOutput": true,
+              "outputKey": "YELLOW_ADVISORY"
+            }
+          ]
+        },
+        "fallbackOutput": "extra"
+      },
+      "id": "tier-switch",
+      "name": "Tiered Risk Router",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "message": "RED ALERT (Score {{ $json.threat_score }}/100): {{ $json.summary }}\nApprove emergency maritime escalation?",
+        "approvalOptions": {
+          "values": {"approvalType": "double"}
+        }
+      },
+      "id": "red-hitl-gate",
+      "name": "HITL Operator Approval (Slack/Telegram)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [760, 140]
+    },
+    {
+      "parameters": {
+        "message": "YELLOW ADVISORY (Score {{ $json.threat_score }}/100): {{ $json.summary }}"
+      },
+      "id": "yellow-advisory",
+      "name": "Yellow Ops Advisory",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [760, 300]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "documentId": "JALDRISHTI_DIVE_LOG",
+        "sheetName": "Missions"
+      },
+      "id": "green-autolog",
+      "name": "Green Autonomous Mission Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [760, 460]
+    }
+  ],
+  "connections": {
+    "JalDrishti Webhook Trigger": {"main": [[{"node": "Tiered Risk Router", "type": "main", "index": 0}]]},
+    "Tiered Risk Router": {
+      "main": [
+        [{"node": "HITL Operator Approval (Slack/Telegram)", "type": "main", "index": 0}],
+        [{"node": "Yellow Ops Advisory", "type": "main", "index": 0}],
+        [{"node": "Green Autonomous Mission Log", "type": "main", "index": 0}]
+      ]
+    }
+  }
+}

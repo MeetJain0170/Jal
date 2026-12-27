@@ -1,0 +1,37 @@
+{
+  "name": "JalDrishti v8 — Active Learning Reflexion Retrain Trigger",
+  "nodes": [
+    {
+      "parameters": {"rule": {"interval": [{"field": "days", "daysInterval": 1}]}},
+      "id": "cron-daily",
+      "name": "Daily Active-Learning Check",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {"url": "http://jaldrishti:5500/api/v8/capabilities", "method": "GET"},
+      "id": "check-memory",
+      "name": "Check Reflexion Lesson Count",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [{"value1": "={{ $json.reflexion_lessons }}", "operation": "largerEqual", "value2": 50}]
+        }
+      },
+      "id": "threshold-if",
+      "name": "If >= 50 Operator Corrections",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [720, 300]
+    }
+  ],
+  "connections": {
+    "Daily Active-Learning Check": {"main": [[{"node": "Check Reflexion Lesson Count", "type": "main", "index": 0}]]},
+    "Check Reflexion Lesson Count": {"main": [[{"node": "If >= 50 Operator Corrections", "type": "main", "index": 0}]]}
+  }
+}

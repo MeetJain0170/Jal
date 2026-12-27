@@ -14,6 +14,7 @@ from collections import Counter
 from typing import Any, Dict, List
 
 import config
+from agent.orchestrator import run_vision_agent_orchestrator
 from rag.retriever import retrieve_context
 
 logger = logging.getLogger("JalAgent")
@@ -115,7 +116,17 @@ def generate_mission_brief(telemetry: Dict[str, Any]) -> Dict[str, Any]:
     slug_set = {_norm_key(d) for d in detections} | {str(d.get("class") or "").lower() for d in detections}
 
     rag_query = " ".join(labels + [turbidity, env_type, alert_level])
-    rag_docs = retrieve_context(rag_query, top_k=4, detected_slugs=slug_set)
+    orch = run_vision_agent_orchestrator(
+        telemetry,
+        rag_query=rag_query,
+        detected_slugs=slug_set,
+        labels=labels,
+    )
+    rag_docs = orch["rag_docs"]
+    rag_meta = orch["rag_meta"]
+    agent_trace = orch["agent_trace"]
+    hitl_routing = orch["hitl_routing"]
+    reflexion_lessons = orch["reflexion_lessons"]
 
     # Structured metric pills for clean scannable UI display
     vis_text = f"{visibility}m" if visibility is not None else "--"
@@ -153,14 +164,27 @@ def generate_mission_brief(telemetry: Dict[str, Any]) -> Dict[str, Any]:
             parsed = json.loads(raw_text)
             return {
                 "success": True,
-                "mode": "gemini_rag_agent",
+                "mode": "gemini_react_graph_rag",
                 "alert_level": alert_level,
                 "threat_score": threat_score,
                 "summary": parsed.get("summary", ""),
                 "highlights": highlights,
                 "ecological_notes": parsed.get("ecological_notes", []),
                 "operational_actions": parsed.get("operational_actions", []),
-                "rag_references": [{"id": d["id"], "title": d["title"], "category": d["category"]} for d in rag_docs],
+                "rag_references": [
+                    {
+                        "id": d["id"],
+                        "title": d["title"],
+                        "category": d["category"],
+                        "crag_grade": d.get("crag_grade", "correct"),
+                        "crag_score": d.get("crag_score", 0.8),
+                    }
+                    for d in rag_docs
+                ],
+                "rag_meta": rag_meta,
+                "agent_trace": agent_trace,
+                "hitl_routing": hitl_routing,
+                "reflexion_lessons": reflexion_lessons,
             }
         except Exception as exc:
             logger.warning("Gemini agent fallback to local RAG synthesizer: %s", exc)
@@ -203,7 +227,9 @@ def generate_mission_brief(telemetry: Dict[str, Any]) -> Dict[str, Any]:
 
     ecological_notes: List[str] = []
 
-    # 1) Readable species natural history sentences
+    # 1) Readable species & open-world Ocean Atlas natural history sentences
+    from rag.ocean_atlas import get_ocean_atlas
+    atlas = get_ocean_atlas()
     for label, count, _conf in species_stats[:2]:
         key = "_".join(label.lower().split())
         prof = _SPECIES_PROFILES.get(key)
@@ -215,6 +241,14 @@ def generate_mission_brief(telemetry: Dict[str, Any]) -> Dict[str, Any]:
             else:
                 art = "an" if role_txt[0].lower() in "aeiou" else "a"
                 ecological_notes.append(f"{subj} {art} {role_txt}.")
+        else:
+            entry = atlas.lookup(label)
+            if entry:
+                sci = entry.get("scientific_name") or ""
+                realm = entry.get("realm") or "marine"
+                ecological_notes.append(
+                    f"{label} ({sci}) is catalogued in the {realm} realm ({entry.get('lineage', 'Ocean Atlas')})."
+                )
 
     # 2) Readable water-optics sentence
     if dom_pct >= 55:
@@ -260,12 +294,25 @@ def generate_mission_brief(telemetry: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "success": True,
-        "mode": "local_rag_agent",
+        "mode": "local_react_graph_rag",
         "alert_level": alert_level,
         "threat_score": threat_score,
         "summary": summary,
         "highlights": highlights,
         "ecological_notes": ecological_notes[:3],
         "operational_actions": operational_actions[:3],
-        "rag_references": [{"id": d["id"], "title": d["title"], "category": d["category"]} for d in rag_docs],
+        "rag_references": [
+            {
+                "id": d["id"],
+                "title": d["title"],
+                "category": d["category"],
+                "crag_grade": d.get("crag_grade", "correct"),
+                "crag_score": d.get("crag_score", 0.75),
+            }
+            for d in rag_docs
+        ],
+        "rag_meta": rag_meta,
+        "agent_trace": agent_trace,
+        "hitl_routing": hitl_routing,
+        "reflexion_lessons": reflexion_lessons,
     }

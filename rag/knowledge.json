@@ -1,59 +1,73 @@
 [
   {
     "id": "species-reef-fish",
-    "tags": ["reef fish", "fish", "remora", "clownfish", "lionfish", "barracuda", "great barracuda", "moray eel"],
+    "tags": ["reef fish", "fish", "remora", "clownfish", "barracuda", "great barracuda", "moray eel", "parrotfish", "angelfish", "snapper", "grouper", "trevally"],
     "title": "Pelagic & Reef Fish Ecology",
     "category": "Marine Biology",
     "guidance": "Healthy reef and schooling bony fishes regulate algae and sustain apex predators. Dense baitballs (trevally/jacks) indicate productive currents; observe calmly from 2-3m without strobe bursts to preserve natural schooling cohesion."
   },
   {
+    "id": "species-invasive-venomous",
+    "tags": ["lionfish", "stonefish", "scorpionfish", "blue ringed octopus", "box jellyfish", "sea snake", "crown of thorns", "venomous", "invasive"],
+    "title": "Invasive & Venomous Marine Fauna Protocol",
+    "category": "Marine Safety",
+    "guidance": "Venomous or invasive species (e.g., Indo-Pacific Lionfish, Reef Stonefish, Blue-Ringed Octopus, Crown-of-Thorns Starfish) pose sting hazards and reef biodiversity pressure. Maintain >=1.5m hands-off clearance, log exact GPS/depth coordinates for marine park managers, and never touch benthic camouflage patches."
+  },
+  {
     "id": "species-shark",
-    "tags": ["shark", "great white shark", "whale shark", "hammerhead shark", "reef shark", "tiger shark", "manta ray", "stingray"],
+    "tags": ["shark", "great white shark", "whale shark", "hammerhead shark", "reef shark", "tiger shark", "bull shark", "mako", "manta ray", "stingray"],
     "title": "Elasmobranch (Shark & Ray) Ecology",
     "category": "Marine Safety",
-    "guidance": "Sharks and manta rays are vital keystone indicators of balanced ocean ecosystems. Most reef sharks and filter-feeding whale sharks are non-aggressive; maintain calm horizontal posture, clear water exit sightlines, and respectful distance."
+    "guidance": "Sharks and manta rays are vital keystone indicators of balanced ocean ecosystems. Most reef sharks and filter-feeding whale sharks are non-aggressive; maintain calm horizontal posture, clear water exit sightlines, and respectful distance. For apex pelagic sharks near divers, initiate controlled buddy ascent."
   },
   {
     "id": "species-cetacean-pinniped",
-    "tags": ["whale", "humpback whale", "dolphin", "bottlenose dolphin", "orca", "sea lion", "harbor seal", "manatee"],
+    "tags": ["whale", "humpback whale", "blue whale", "dolphin", "bottlenose dolphin", "orca", "sea lion", "harbor seal", "manatee", "dugong"],
     "title": "Marine Mammal Stewardship",
     "category": "Marine Biology",
     "guidance": "Protected marine mammals (cetaceans, pinnipeds, and sirenians) depend on acoustic awareness and surfacing corridors. Slow vessel/ROV thrusters, avoid separating mother-calf pairs, and maintain >=50m buffer guidelines for whales."
   },
   {
     "id": "species-sea-turtle",
-    "tags": ["sea turtle", "turtle"],
+    "tags": ["sea turtle", "turtle", "hawksbill", "loggerhead", "leatherback"],
     "title": "Sea Turtle Conservation Notes",
     "category": "Ecology",
-    "guidance": "Most sea turtle species are conservation-priority grazers keeping seagrass beds and sponge reefs resilient. Never block ascent paths to the surface and avoid touching carapace biofilms."
+    "guidance": "Sea turtles (many IUCN Endangered/Critically Endangered) are keystone grazers keeping seagrass beds and sponge reefs resilient. Never block ascent paths to the surface and inspect surrounding frames for entangled ghost nets."
   },
   {
     "id": "species-benthic",
-    "tags": ["crab", "lobster", "octopus", "squid", "starfish", "sea urchin", "echinus", "sea cucumber", "holothurian", "coral", "jellyfish"],
+    "tags": ["crab", "lobster", "octopus", "cuttlefish", "squid", "starfish", "sea urchin", "sea cucumber", "coral", "bleached coral", "jellyfish", "nudibranch"],
     "title": "Reef & Benthic Invertebrate Health",
     "category": "Ecology",
-    "guidance": "Corals, cephalopods, and echinoderms anchor reef biodiversity and nutrient cycling. Maintain neutral buoyancy >=1m off delicate coral heads and avoid stirring benthic sediment."
+    "guidance": "Corals, cephalopods, and echinoderms anchor reef biodiversity and nutrient cycling. Maintain neutral buoyancy >=1m off delicate coral heads; if bleached coral or heavy biofouling appears, flag the transect for thermal-stress monitoring."
   },
   {
     "id": "ops-diver",
-    "tags": ["diver", "scuba diver", "swimmer"],
+    "tags": ["diver", "scuba diver", "swimmer", "freediver", "commercial diver"],
     "title": "Subsea Diver Safety & Buddy Protocol",
     "category": "Operations",
-    "guidance": "Active scuba personnel detected in frame. Confirm buddy-pair visual contact, surface marker buoy (SMB) deployment, and tether/light discipline whenever horizontal visibility drops below 6m."
+    "guidance": "Active subsea personnel detected in frame. Confirm buddy-pair visual contact, surface marker buoy (SMB) deployment, and tether/light discipline whenever horizontal visibility drops below 6m or apex predators enter mid-range."
+  },
+  {
+    "id": "ops-rov-infra",
+    "tags": ["rov", "subsea rov", "auv", "survey grid", "subsea pipeline", "pipeline corrosion", "offshore piling", "manifold", "subsea cable"],
+    "title": "Subsea ROV & Offshore Asset Inspection SOP",
+    "category": "Operations",
+    "guidance": "Industrial subsea asset or ROV/AUV in frame. Monitor tether clearance around pilings and biofouled jackets, log anode depletion or corrosion patches against metric depth range, and keep thruster wash off silt beds."
   },
   {
     "id": "debris-ghost-gear",
-    "tags": ["fishing net", "shipwreck", "subsea pipe", "marine debris", "rope", "trash"],
+    "tags": ["fishing net", "ghost fishing net", "shipwreck", "subsea pipe", "marine debris", "rope", "trash", "tire", "plastic bottle"],
     "title": "Ghost Gear & Marine Debris Mitigation",
     "category": "Environmental",
     "guidance": "Derelict nets, lines, and submerged wreckage pose entanglement hazards to fauna and divers. Log GPS coordinates and current drift vectors for targeted clean-up rather than cutting tensioned lines unassisted."
   },
   {
     "id": "sec-uxo-mine",
-    "tags": ["naval mine", "submarine", "torpedo", "security threat"],
-    "title": "Subsea Hazard & Security Escalation",
+    "tags": ["naval mine", "submarine", "torpedo", "uxo", "limpet mine", "security threat", "security"],
+    "title": "Subsea Hazard & Security Escalation (HITL Mandatory)",
     "category": "Security",
-    "guidance": "Suspected subsea ordnance or unscheduled submersible detected. Establish an immediate >=150m exclusion perimeter, suspend diving operations, and escalate imagery to maritime security authorities."
+    "guidance": "Suspected subsea ordnance or unscheduled submersible detected. Establish an immediate >=150m exclusion perimeter, suspend diving operations, and route through Human-in-the-Loop (HITL) operator approval before emergency maritime escalation."
   },
   {
     "id": "optics-clear",
@@ -67,6 +81,6 @@
     "tags": ["low visibility", "turbidity", "murky", "cavern", "highly turbid"],
     "title": "Turbid & Cavern Backscatter Advisory",
     "category": "Water Optics",
-    "guidance": "Elevated dissolved organics or suspended silt scatter light and rapidly absorb red wavelengths. Cross-check MiDaS depth transitions before navigating close to reef overhangs or shadowed cavern walls."
+    "guidance": "Elevated dissolved organics or suspended silt scatter light and rapidly absorb red wavelengths. Cross-check metric depth transitions before navigating close to reef overhangs or shadowed cavern walls."
   }
 ]
