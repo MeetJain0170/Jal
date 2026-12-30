@@ -27,7 +27,7 @@ import {
   probeROIAPI,
   exportCoTAPI,
   exportDarwinCoreBlob,
-} from './api.js?v=20261227h';
+} from './api.js?v=20261227i';
 
 const $ = id => document.getElementById(id);
 const setText = (id, val) => { const el = $(id); if (el) el.textContent = val ?? '--'; };
@@ -463,7 +463,9 @@ function initDetectionCanvasInteraction() {
         detectState.probeBoxNorm = [p.bbox[0] / natW, p.bbox[1] / natH, p.bbox[2] / natW, p.bbox[3] / natH];
         renderDetectionOverlay();
       }
-      const traitsHtml = (p.matched_traits || []).map(t => `<span class="graph-triple-pill">${escHtml(t)}</span>`).join('');
+      const traitsHtml = (p.matched_traits || [])
+        .map(t => `<span class="graph-triple-pill">${escHtml(String(t).replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()))}</span>`)
+        .join(' ');
       const geomTxt = [
         p.distance_m != null ? `~${Number(p.distance_m).toFixed(1)}m away` : '',
         p.estimated_size_m != null ? `~${Number(p.estimated_size_m).toFixed(2)}m size` : '',
@@ -1265,6 +1267,8 @@ function handleFile(file) {
   setText('activeFileLabel', file.name || 'uploaded_image');
   detectState.detections = [];
   detectState.hoveredIndex = -1;
+  detectState.probeBoxNorm = null;
+  hide('roiProbeCard');
   window._lastDetect = null;
   window._lastDepth = null;
   window._lastDepthZones = [];
@@ -2251,11 +2255,13 @@ function initRagSurveyQA() {
   const form = $('ragAskForm');
   const input = $('ragAskInput');
   const out = $('ragAskAnswer');
+  const btn = $('btnRagAsk');
   if (!form || !input || !out) return;
   form.addEventListener('submit', async e => {
     e.preventDefault();
     const q = input.value.trim();
     if (!q) return;
+    if (btn) { btn.disabled = true; btn.textContent = 'Asking…'; }
     out.style.display = 'block';
     out.textContent = 'Querying Maritime SOPs & survey history…';
     try {
@@ -2267,6 +2273,8 @@ function initRagSurveyQA() {
       out.innerHTML = `<div>${String(res.answer || '').replace(/</g, '&lt;')}</div>${srcHtml ? `<div class="rag-ask-sources">${srcHtml}</div>` : ''}`;
     } catch (_) {
       out.textContent = 'Could not reach /api/rag/ask.';
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Ask RAG'; }
     }
   });
 }

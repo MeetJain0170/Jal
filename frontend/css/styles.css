@@ -301,13 +301,20 @@ html.lenis, html.lenis body {
   }
   .sidebar-nav {
     flex-direction: row;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
     padding: 8px 12px;
     gap: 6px;
   }
+  .sidebar-nav::-webkit-scrollbar {
+    display: none;
+  }
   .sidebar-nav .tab-btn {
+    flex: 0 0 auto;
     width: auto;
-    padding: 7px 11px;
+    white-space: nowrap;
+    padding: 7px 12px;
   }
   .sidebar-footer {
     flex-direction: row;
@@ -3180,8 +3187,11 @@ body.mode-developer .consumer-only {
 .risk-axis-head {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 0.65rem;
+  font-size: 0.63rem;
   color: var(--ink-2);
   margin-bottom: 5px;
 }

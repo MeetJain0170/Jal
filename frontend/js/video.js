@@ -20,7 +20,7 @@ import {
   sendLiveVideoFrame,
   generateAgentBrief,
   dispatchN8nWebhook,
-} from './api.js?v=20261227h';
+} from './api.js?v=20261227i';
 
 const $ = id => document.getElementById(id);
 const setText = (id, val) => { const el = $(id); if (el) el.textContent = val ?? '--'; };
@@ -87,11 +87,15 @@ function notify(msg, type = 'info') {
   }, 3400);
 }
 
-function closeEventSource() {
+function closeSseOnly() {
   if (vidState.es) {
     try { vidState.es.close(); } catch (_) {}
     vidState.es = null;
   }
+}
+
+function closeEventSource() {
+  closeSseOnly();
   if (vidState.pollTimer) {
     clearInterval(vidState.pollTimer);
     vidState.pollTimer = null;
@@ -149,7 +153,7 @@ export async function launchVideoJob({ file = null, sampleId = null }) {
   show('videoProcessingCard', 'block');
   window.updateMobileDock?.('video');
 
-  setText('vidProgStage', 'Initializing Temporal Enhancer & BoT-SORT...');
+  setText('vidProgStage', 'Initializing Shot-Adaptive UIFM/Ancuti + OC-SORT...');
   setText('vidProgPct', '0%');
   setText('vidProgFps', '-- FPS');
   setText('vidProgUiQM', '--');
@@ -162,9 +166,13 @@ export async function launchVideoJob({ file = null, sampleId = null }) {
   if (prev) prev.style.display = 'none';
 
   try {
+    const promptOpts = {
+      promptPreset: $('promptPresetSelect')?.value || 'all',
+      customPrompts: $('customPromptInput')?.value?.trim() || '',
+    };
     const startRes = sampleId
-      ? await startVideoSample(sampleId, vidState.speedProfile, signal)
-      : await startVideoUpload(file, vidState.speedProfile, signal);
+      ? await startVideoSample(sampleId, vidState.speedProfile, signal, promptOpts)
+      : await startVideoUpload(file, vidState.speedProfile, signal, promptOpts);
 
     if (signal.aborted || myToken !== vidState.runToken) return;
     if (!startRes?.success || !startRes.job_id) {
@@ -211,8 +219,10 @@ export async function launchVideoJob({ file = null, sampleId = null }) {
       }
     });
 
+    let isFinalizing = false;
     const finalizeJob = async () => {
-      if (signal.aborted || myToken !== vidState.runToken || !vidState.jobId) return;
+      if (isFinalizing || signal.aborted || myToken !== vidState.runToken || !vidState.jobId) return;
+      isFinalizing = true;
       const doneId = vidState.jobId;
       closeEventSource();
       if (bar) bar.style.width = '100%';
@@ -220,19 +230,29 @@ export async function launchVideoJob({ file = null, sampleId = null }) {
       setText('vidProgStage', isDev
         ? 'Running Bidirectional Forward-Backward Track RNN Smoother...'
         : 'Finalizing smooth restored playback...');
-      const full = await fetchVideoResult(doneId, signal);
-      if (signal.aborted || myToken !== vidState.runToken) return;
-      if (!full?.success) {
-        if (full?.status && full.status !== 'failed') return;
+      try {
+        const full = await fetchVideoResult(doneId, signal);
+        if (signal.aborted || myToken !== vidState.runToken) return;
+        if (!full?.success) {
+          if (full?.status && full.status !== 'failed') {
+            isFinalizing = false;
+            return;
+          }
+          hide('videoProcessingCard');
+          show('intakeWorkspace', 'grid');
+          notify(full?.error || 'Failed to load completed video telemetry.', 'error');
+          return;
+        }
+        vidState.jobId = null;
+        hide('videoProcessingCard');
+        mountVideoResult(full);
+        notify(`Video ready: ${full.summary?.unique_tracks || 0} tracked targets`, 'ok');
+      } catch (err) {
+        if (err?.name === 'AbortError' || signal.aborted || myToken !== vidState.runToken) return;
         hide('videoProcessingCard');
         show('intakeWorkspace', 'grid');
-        notify(full?.error || 'Failed to load completed video telemetry.', 'error');
-        return;
+        notify(err?.message || 'Failed to load completed video result.', 'error');
       }
-      vidState.jobId = null;
-      hide('videoProcessingCard');
-      mountVideoResult(full);
-      notify(`Video ready: ${full.summary?.unique_tracks || 0} tracked targets`, 'ok');
     };
 
     es.addEventListener('complete', () => {
@@ -240,10 +260,13 @@ export async function launchVideoJob({ file = null, sampleId = null }) {
       finalizeJob();
     });
 
-    // Resilient fallback poller in case SSE drops cleanly mid-stream
+    // Resilient poller (2.5s) guarantees completion even if SSE drops or closes early
     vidState.pollTimer = setInterval(async () => {
-      if (signal.aborted || myToken !== vidState.runToken || !vidState.jobId) {
-        if (vidState.pollTimer) { clearInterval(vidState.pollTimer); vidState.pollTimer = null; }
+      if (isFinalizing || signal.aborted || myToken !== vidState.runToken || !vidState.jobId) {
+        if (!vidState.jobId && vidState.pollTimer) {
+          clearInterval(vidState.pollTimer);
+          vidState.pollTimer = null;
+        }
         return;
       }
       try {
@@ -258,25 +281,31 @@ export async function launchVideoJob({ file = null, sampleId = null }) {
           notify(res?.error || 'Video processing failed.', 'error');
         }
       } catch (_) {}
-    }, 4000);
+    }, 2500);
 
     es.addEventListener('cancelled', () => {
       closeEventSource();
     });
 
     es.addEventListener('error', ev => {
-      if (myToken !== vidState.runToken) {
-        closeEventSource();
+      if (myToken !== vidState.runToken || isFinalizing) {
+        closeSseOnly();
         return;
       }
-      let msg = 'Video processing stream interrupted.';
-      try {
-        if (ev.data) msg = JSON.parse(ev.data).error || msg;
-      } catch (_) {}
-      closeEventSource();
-      hide('videoProcessingCard');
-      show('intakeWorkspace', 'grid');
-      notify(msg, 'error');
+      // Only abort on an explicit server-sent application error payload.
+      // Transient browser EventSource disconnects / stream-close events have no `ev.data`;
+      // keep `pollTimer` alive so the completed video still mounts cleanly!
+      if (ev?.data) {
+        let msg = 'Video processing failed.';
+        try { msg = JSON.parse(ev.data).error || msg; } catch (_) {}
+        closeEventSource();
+        vidState.jobId = null;
+        hide('videoProcessingCard');
+        show('intakeWorkspace', 'grid');
+        notify(msg, 'error');
+        return;
+      }
+      closeSseOnly();
     });
   } catch (err) {
     if (err?.name === 'AbortError' || signal.aborted || myToken !== vidState.runToken) return;
@@ -414,10 +443,11 @@ function drawTrackDetections(ctx, box, detections, focusedTrackId = null) {
       anchorY = oy + d.bbox[1] * sy;
     }
 
-    // 3) Crisp persistent ID + species pill with collision avoidance
+    // 3) Crisp persistent ID + species + metric range pill with collision avoidance
     const confPct = Math.round(Number(d.confidence || 0) * 100);
     const idTag = d.track_id != null ? `#${d.track_id} ` : '';
-    const label = `${idTag}${d.display_class || d.class} ${confPct}%`;
+    const distTag = d.distance_m != null ? ` · ${Number(d.distance_m).toFixed(1)}m` : '';
+    const label = `${idTag}${d.display_class || d.class} ${confPct}%${distTag}`;
     const fontSize = Math.round(11.5 * dpr);
     ctx.save();
     ctx.font = `600 ${fontSize}px 'JetBrains Mono', monospace`;
@@ -496,7 +526,14 @@ function renderVideoHud(mediaTime) {
   if (playhead) {
     playhead.style.left = `${Math.max(0, Math.min(100, (mediaTime / duration) * 100)).toFixed(2)}%`;
   }
-  setText('vidLiveThreat', `${Math.round(rec.threat_score || 0)} (${rec.alert_level || 'Green'})`);
+  const ax = rec.axes || {};
+  const topAxis = [
+    ['Sec', Number(ax.security || 0)],
+    ['Saf', Number(ax.safety || 0)],
+    ['Eco', Number(ax.ecological || 0)],
+  ].sort((a, b) => b[1] - a[1])[0];
+  const axisSuffix = topAxis && topAxis[1] >= 15 ? ` · ${topAxis[0]} ${Math.round(topAxis[1])}` : '';
+  setText('vidLiveThreat', `${Math.round(rec.threat_score || 0)} (${rec.alert_level || 'Green'})${axisSuffix}`);
   setText('vidLiveVis', `${rec.water?.visibility_range_meters ?? '--'}m`);
 }
 
@@ -535,6 +572,9 @@ function mountVideoResult(res) {
   (res.frames || []).forEach(fr => vidState.framesByIdx.set(Number(fr.frame_idx), fr));
 
   show('videoWorkspace', 'flex');
+  hide('vidBriefBox');
+  const playBtn = $('btnVidPlayPause');
+  if (playBtn) playBtn.textContent = 'Play';
   window.updateMobileDock?.('video');
 
   const stage = $('vidCompareStage');
@@ -552,10 +592,13 @@ function mountVideoResult(res) {
     rawVid.load();
     enhVid.load();
     applyVideoSplit(50);
-    enhVid.onloadeddata = () => {
-      renderVideoHud(0);
+    const onReady = () => {
+      renderVideoHud(enhVid.currentTime || 0);
       startVideoFrameLoop();
     };
+    enhVid.onloadedmetadata = onReady;
+    enhVid.onloadeddata = onReady;
+    if (enhVid.readyState >= 2) onReady();
   }
 
   // Summary metrics
@@ -629,11 +672,16 @@ function mountVideoResult(res) {
         const el = document.createElement('div');
         el.className = 'swimlane-row';
         el.dataset.tid = String(lane.track_id);
+        const geomMeta = [
+          lane.distance_m != null ? `~${Number(lane.distance_m).toFixed(1)}m` : '',
+          lane.estimated_size_m != null ? `${Number(lane.estimated_size_m).toFixed(2)}m` : '',
+        ].filter(Boolean).join(' · ');
+        const ragBadge = lane.rag_discovery ? ' <span class="rag-disc-chip">RAG</span>' : '';
         el.innerHTML = `
           <div class="swimlane-label">
             <span class="swimlane-id" style="color:${color};">#${lane.track_id}</span>
-            <span class="swimlane-name">${escHtml(lane.display_class)}</span>
-            <span class="swimlane-conf">${Math.round((lane.confidence || 0) * 100)}%</span>
+            <span class="swimlane-name">${escHtml(lane.display_class)}${ragBadge}</span>
+            <span class="swimlane-conf">${Math.round((lane.confidence || 0) * 100)}%${geomMeta ? ` · ${escHtml(geomMeta)}` : ''}</span>
           </div>
           <div class="swimlane-bar-track">
             <div class="swimlane-bar" style="left:${leftPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%;background:${color}33;border-color:${color};"></div>
@@ -773,6 +821,9 @@ export function initVideoConsole() {
       document.querySelectorAll('.vid-profile-btn').forEach(b =>
         b.classList.toggle('active', (b.dataset.profile || '') === vidState.speedProfile)
       );
+      if (vidState.result) {
+        notify(`Video preset set to ${vidState.speedProfile} (applies to next video)`, 'info');
+      }
     });
   });
 
@@ -889,42 +940,83 @@ export function initVideoConsole() {
     stage.addEventListener('pointercancel', () => { dragging = false; });
   }
 
+  // Keep video HUD aligned cleanly on viewport resize
+  window.addEventListener('resize', () => {
+    if (vidState.result && enhVid) renderVideoHud(enhVid.currentTime || 0);
+  }, { passive: true });
+
   // Video AI Mission Brief (RAG) & n8n Dispatch
-  $('btnVidAgentBrief')?.addEventListener('click', async () => {
+  $('btnVidAgentBrief')?.addEventListener('click', async e => {
     const res = vidState.result;
-    if (!res) return;
-    const lanes = res.summary?.swimlanes || [];
-    const peak = res.summary?.peak_threat || { score: 0, alert_level: 'Green' };
-    const water = res.frames?.[0]?.water || {};
-    const brief = await generateAgentBrief({
-      detections: lanes,
-      threat_score: peak.score || 0,
-      alert_level: peak.alert_level || 'Green',
-      water,
-    });
-    if (brief?.success) {
+    if (!res) {
+      notify('Process a video first to generate an AI summary', 'info');
+      return;
+    }
+    const btn = e.currentTarget;
+    if (btn) { btn.disabled = true; btn.textContent = 'Analyzing…'; }
+    try {
+      const lanes = res.summary?.swimlanes || [];
+      const peak = res.summary?.peak_threat || { score: 0, alert_level: 'Green' };
+      const water = res.frames?.[0]?.water || {};
+      const brief = await generateAgentBrief({
+        detections: lanes,
+        threat_score: peak.score || 0,
+        alert_level: peak.alert_level || 'Green',
+        water,
+      });
+      if (!brief?.success) throw new Error(brief?.error || 'Summary generation failed');
       show('vidBriefBox', 'block');
-      setText('vidBriefSummary', brief.summary || '');
+      const extras = [
+        ...(brief.ecological_notes || []).slice(0, 2),
+        ...(brief.operational_actions || []).slice(0, 2),
+      ].filter(Boolean);
+      const fullTxt = extras.length ? `${brief.summary || ''}\n• ${extras.join('\n• ')}` : (brief.summary || '');
+      const sumEl = $('vidBriefSummary');
+      if (sumEl) {
+        sumEl.style.whiteSpace = 'pre-line';
+        sumEl.textContent = fullTxt;
+      }
       notify('Video AI Mission Brief synthesized via Maritime RAG', 'ok');
+    } catch (err) {
+      notify(err?.message || 'Could not generate video AI summary', 'error');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'AI Summary'; }
     }
   });
 
-  $('btnVidDispatchN8n')?.addEventListener('click', async () => {
+  $('btnVidDispatchN8n')?.addEventListener('click', async e => {
     const res = vidState.result;
-    if (!res) return;
-    const peak = res.summary?.peak_threat || { score: 0, alert_level: 'Green' };
-    const out = await dispatchN8nWebhook({
-      filename: res.filename,
-      alert_level: peak.alert_level || 'Green',
-      threat_score: peak.score || 0,
-      detections: res.summary?.swimlanes || [],
-      water: res.frames?.[0]?.water || {},
-      mission_brief: { maxn: res.summary?.maxn || [], duration_s: res.duration_s },
-    });
-    notify(
-      out?.dispatched ? 'Video telemetry dispatched to n8n workflow' : (out?.message || 'n8n payload prepared'),
-      out?.dispatched ? 'ok' : 'info'
-    );
+    if (!res) {
+      notify('Process a video first to dispatch telemetry', 'info');
+      return;
+    }
+    const btn = e.currentTarget;
+    if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
+    try {
+      const peak = res.summary?.peak_threat || { score: 0, alert_level: 'Green' };
+      const out = await dispatchN8nWebhook({
+        filename: res.filename,
+        alert_level: peak.alert_level || 'Green',
+        threat_score: peak.score || 0,
+        detections: res.summary?.swimlanes || [],
+        water: res.frames?.[0]?.water || {},
+        mission_brief: {
+          maxn: res.summary?.maxn || [],
+          peak_axes: res.summary?.peak_axes || {},
+          duration_s: res.duration_s,
+          enhancement_engine: res.enhancement_engine,
+        },
+      });
+      if (!out?.success && !out?.dispatched) throw new Error(out?.error || 'Dispatch failed');
+      notify(
+        out?.dispatched ? 'Video telemetry dispatched to n8n workflow' : (out?.message || 'n8n payload prepared'),
+        out?.dispatched ? 'ok' : 'info'
+      );
+    } catch (err) {
+      notify(err?.message || 'Video n8n dispatch failed', 'error');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Dispatch n8n'; }
+    }
   });
 
   // Deep-link support (?video_sample=subsea_rov_demo)

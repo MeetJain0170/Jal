@@ -185,18 +185,22 @@ export async function fetchVideoSamples() {
   return parseJSON(r);
 }
 
-export async function startVideoUpload(file, speedProfile = 'balanced', signal = undefined) {
+export async function startVideoUpload(file, speedProfile = 'balanced', signal = undefined, opts = {}) {
   const f = new FormData();
   f.append('video', file);
   f.append('speed_profile', speedProfile);
+  if (opts?.promptPreset) f.append('prompt_preset', opts.promptPreset);
+  if (opts?.customPrompts) f.append('custom_prompts', opts.customPrompts);
   const r = await fetch(`${BASE}/api/video/upload`, { method: 'POST', body: f, signal });
   return parseJSON(r);
 }
 
-export async function startVideoSample(sampleId = 'subsea_rov_demo', speedProfile = 'balanced', signal = undefined) {
+export async function startVideoSample(sampleId = 'subsea_rov_demo', speedProfile = 'balanced', signal = undefined, opts = {}) {
   const f = new FormData();
   f.append('sample_id', sampleId);
   f.append('speed_profile', speedProfile);
+  if (opts?.promptPreset) f.append('prompt_preset', opts.promptPreset);
+  if (opts?.customPrompts) f.append('custom_prompts', opts.customPrompts);
   const r = await fetch(`${BASE}/api/video/upload`, { method: 'POST', body: f, signal });
   return parseJSON(r);
 }
