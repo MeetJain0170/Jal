@@ -25,21 +25,21 @@ jobs:
 
       - name: Compile Python modules
         run: |
-          python -m py_compile api.py config.py enhance.py model_loader.py wsgi.py utils.py losses.py
-          python -m py_compile agent/analyst.py analysis/image_quality.py analysis/threat_analysis.py analysis/water_quality.py
-          python -m py_compile depth/depth_estimator.py rag/retriever.py
-          python -m py_compile detection/pipeline.py detection/yoloe_detector.py detection/species_classifier.py detection/learned_probe.py
-          python -m py_compile video/processor.py video/temporal_enhancer.py video/temporal_rnn.py video/tracker_engine.py
-          python -m py_compile tests/test_api_smoke.py
+          python -m py_compile api.py wsgi.py mcp_server.py backend/api.py backend/config.py backend/enhance.py backend/model_loader.py backend/utils.py backend/losses.py
+          python -m py_compile backend/agent/analyst.py backend/analysis/image_quality.py backend/analysis/threat_analysis.py backend/analysis/water_quality.py
+          python -m py_compile backend/depth/depth_estimator.py backend/rag/retriever.py backend/rag/ocean_atlas.py
+          python -m py_compile backend/detection/pipeline.py backend/detection/yoloe_detector.py backend/detection/species_classifier.py backend/detection/learned_probe.py
+          python -m py_compile backend/video/processor.py backend/video/temporal_enhancer.py backend/video/temporal_rnn.py backend/video/tracker_engine.py
+          python -m py_compile tests/test_api_smoke.py tests/test_v8_upgrades.py tests/test_v9_boundless.py
 
       - name: Ruff critical lint check
         run: |
           pip install --no-cache-dir ruff
-          ruff check --select E9,F63,F7,F82 api.py config.py enhance.py model_loader.py wsgi.py agent/ analysis/ depth/ detection/ rag/ video/ tests/
+          ruff check --select E9,F63,F7,F82 api.py wsgi.py mcp_server.py backend/ tests/
 
       - name: Check frontend JavaScript syntax
         run: |
-          for f in static/js/*.js; do
+          for f in frontend/js/*.js; do
             echo "Checking $f"
             node --check "$f"
           done
@@ -68,4 +68,4 @@ jobs:
           JALDRISHTI_PROFILE: cloud
           LAZY_LOAD_MODELS: "true"
           ENABLE_MIDAS: "false"
-        run: pytest -v tests/test_api_smoke.py
+        run: pytest -v tests/test_api_smoke.py tests/test_v8_upgrades.py tests/test_v9_boundless.py

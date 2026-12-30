@@ -14,7 +14,7 @@ from PIL import Image
 
 def test_taxonomy_150_plus_classes():
     import config
-    tax_path = os.path.join(config.BASE_DIR, "detection", "taxonomy.json")
+    tax_path = os.path.join(config.BACKEND_DIR, "detection", "taxonomy.json")
     assert os.path.isfile(tax_path)
     with open(tax_path, "r", encoding="utf-8") as f:
         data = json.load(f)

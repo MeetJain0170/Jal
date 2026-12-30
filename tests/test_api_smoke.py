@@ -25,7 +25,7 @@ import api  # noqa: E402
 
 
 def _sample_image_bytes() -> bytes:
-    sample_path = os.path.join(ROOT, "static", "samples", "subsea_divers.jpg")
+    sample_path = os.path.join(ROOT, "frontend", "samples", "subsea_divers.jpg")
     if os.path.exists(sample_path):
         with open(sample_path, "rb") as f:
             return f.read()

@@ -23,6 +23,8 @@ import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT / "ml"))
 sys.path.insert(0, str(ROOT))
 
 from analysis.threat_analysis import compute_threat_score
@@ -33,17 +35,17 @@ from model_loader import load_model
 DEFAULT_CASES: List[Dict[str, Any]] = [
     {
         "name": "subsea_divers",
-        "path": "static/samples/subsea_divers.jpg",
+        "path": "frontend/samples/subsea_divers.jpg",
         "expected_any": ["diver", "scuba diver", "survey grid"],
     },
     {
         "name": "barracuda_reef",
-        "path": "static/samples/barracuda_reef.jpg",
+        "path": "frontend/samples/barracuda_reef.jpg",
         "expected_any": ["great barracuda", "barracuda", "reef fish", "fish"],
     },
     {
         "name": "cavern_depth",
-        "path": "static/samples/cavern_depth.jpg",
+        "path": "frontend/samples/cavern_depth.jpg",
         "expected_any": [],
     },
 ]

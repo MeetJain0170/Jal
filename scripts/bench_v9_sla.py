@@ -14,7 +14,10 @@ import os
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _p in (os.path.join(_ROOT, "backend"), os.path.join(_ROOT, "ml"), _ROOT):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from PIL import Image
 import api
@@ -27,7 +30,7 @@ def main() -> None:
     print("=== 1. SUB-SECOND ENHANCEMENT SLA (< 1.0s CPU) ===")
     enhanced_b64_map = {}
     for s in samples:
-        p = os.path.join("static", "samples", s)
+        p = os.path.join("frontend", "samples", s)
         with open(p, "rb") as f:
             raw = f.read()
         t0 = time.perf_counter()
@@ -44,7 +47,7 @@ def main() -> None:
 
     print("\n=== 2. UNIFIED SHARED-DEPTH /api/analyze-scene (< 10.0s WARM CPU) ===")
     for idx, s in enumerate(samples):
-        p = os.path.join("static", "samples", s)
+        p = os.path.join("frontend", "samples", s)
         with open(p, "rb") as f:
             raw = f.read()
         b64 = enhanced_b64_map[s]

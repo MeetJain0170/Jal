@@ -18,8 +18,11 @@ def test_sub_second_enhancement_sla():
     from model_loader import load_model
 
     model = load_model()
+    # 1-pass warm-up so cold PyTorch MKL threadpool init doesn't skew steady-state SLA
+    _warm = Image.open(os.path.join("frontend", "samples", "subsea_divers.jpg"))
+    enhance_best(model, _warm)
     for fname in ("subsea_divers.jpg", "barracuda_reef.jpg", "cavern_depth.jpg"):
-        img = Image.open(os.path.join("static", "samples", fname))
+        img = Image.open(os.path.join("frontend", "samples", fname))
         t0 = time.perf_counter()
         res = enhance_best(model, img)
         dt = time.perf_counter() - t0
@@ -152,3 +155,61 @@ def test_csp_rescan_and_probe_roi_guards():
     assert probe["is_background"] is True
     assert "Background" in probe["display_class"]
     assert probe["discovery_mode"] == "background_gate"
+
+
+def test_v9_video_uifm_depth_and_rag_parity():
+    from video.temporal_enhancer import TemporalVideoEnhancer
+    from video.temporal_rnn import TrackRecurrentMemory
+    from video.tracker_engine import UnderwaterVideoTracker
+
+    # 1) Shot-adaptive UIFM/Ancuti temporal video enhancer (zero flicker + scene-cut reset)
+    enh = TemporalVideoEnhancer(enable_optical_flow=True)
+    sample_im = np.array(Image.open(os.path.join("frontend", "samples", "barracuda_reef.jpg")).convert("RGB").resize((480, 270)))
+    out0, st0 = enh.enhance_frame(sample_im)
+    assert out0.shape == sample_im.shape and out0.dtype == np.uint8
+    assert st0.engine in {"ancuti_temporal", "uifm_temporal", "unet_guided"}
+    out1, st1 = enh.enhance_frame(sample_im)
+    assert out1.shape == sample_im.shape and st1.engine == st0.engine and st1.scene_cut is False
+
+    # 2) TrackRecurrentMemory preserves Boundless Ocean Atlas RAG metadata across Bi-RNN finalize
+    mem = TrackRecurrentMemory(confirm_hits=1, confirm_window=3)
+    mem.register_detection(7, 0, stage1_prior=0.72, area_ratio=0.10, raw_class="oarfish", is_pf=True)
+    mem.update_keyframe(
+        7,
+        0,
+        stage1_prior=0.72,
+        area_ratio=0.10,
+        sharpness=0.80,
+        turbidity_index=0.20,
+        classified={
+            "display_class": "Giant Oarfish",
+            "class": "giant_oarfish",
+            "category": "Marine Life",
+            "scientific_name": "Regalecus glesne",
+            "confidence": 0.78,
+            "classifier_source": "ocean_atlas_rag",
+            "rag_discovery": True,
+            "discovery_mode": "ocean_atlas_rag",
+            "lineage": "Chordata > Actinopterygii > Lampriformes",
+            "iucn_status": "LC",
+            "matched_traits": ["ribbon_elongated"],
+        },
+        classifier=None,
+    )
+    final_ids = mem.finalize_bidirectional(classifier=None)
+    assert 7 in final_ids
+    assert final_ids[7]["display_class"] == "Giant Oarfish"
+    assert final_ids[7]["rag_discovery"] is True
+    assert final_ids[7]["lineage"] == "Chordata > Actinopterygii > Lampriformes"
+
+    # 3) Tracker accepts dynamic prompt_preset, custom_prompts, enable_depth, and initializes peak_axes
+    tr = UnderwaterVideoTracker(
+        stride=3,
+        fps=24.0,
+        prompt_preset="reef_ecology",
+        custom_prompts=["sunken anchor"],
+        enable_depth=False,
+    )
+    assert tr.prompt_preset == "reef_ecology"
+    assert tr.custom_prompts == ["sunken anchor"]
+    assert set(tr.peak_axes.keys()) == {"security", "safety", "ecological"}
