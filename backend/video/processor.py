@@ -103,7 +103,7 @@ def ensure_demo_video() -> Optional[str]:
     between Subsea Divers & Reef Barracuda so 1-click Video Mode tests every
     feature (flicker suppression, scene-cut reset, BoT-SORT GMC, MaxN & RNN!).
     """
-    samples_dir = os.path.join(config.BASE_DIR, "static", "samples")
+    samples_dir = os.path.join(config.FRONTEND_DIR, "samples")
     out_path = os.path.join(samples_dir, "subsea_rov_demo.mp4")
     if os.path.exists(out_path) and os.path.getsize(out_path) > 50_000:
         return out_path
@@ -261,7 +261,8 @@ def _render_annotated_video(
                     conf_pct = int(round(float(d.get("confidence", 0.0)) * 100))
                     tid = d.get("track_id")
                     name = d.get("display_class") or d.get("class") or "Target"
-                    label = f"#{tid} {name} {conf_pct}%" if tid is not None else f"{name} {conf_pct}%"
+                    dist_tag = f" {float(d['distance_m']):.1f}m" if d.get("distance_m") is not None else ""
+                    label = f"#{tid} {name} {conf_pct}%{dist_tag}" if tid is not None else f"{name} {conf_pct}%{dist_tag}"
                     (tw, th), _ = cv2.getTextSize(label, font, f_scale, 1)
                     pw, ph = tw + 10, th + 10
                     px = max(4, min(width - pw - 4, anchor_x - pw // 2))
@@ -321,6 +322,8 @@ class VideoJobManager:
         *,
         speed_profile: str = "balanced",
         unet_model: Any = None,
+        prompt_preset: str = "all",
+        custom_prompts: Optional[List[str]] = None,
     ) -> str:
         job_id = uuid.uuid4().hex[:12]
         job_dir = os.path.join(self.output_root, job_id)
@@ -328,11 +331,11 @@ class VideoJobManager:
 
         profile = (speed_profile or "balanced").strip().lower()
         if profile == "fast":
-            stride, det_imgsz, max_side, use_pf, enable_flow = 4, 416, 640, False, False
+            stride, det_imgsz, max_side, use_pf, enable_flow, enable_depth = 4, 416, 640, False, False, False
         elif profile == "precision":
-            stride, det_imgsz, max_side, use_pf, enable_flow = 2, 640, 720, True, True
+            stride, det_imgsz, max_side, use_pf, enable_flow, enable_depth = 2, 640, 720, True, True, True
         else:
-            stride, det_imgsz, max_side, use_pf, enable_flow = 3, 512, 720, False, True
+            stride, det_imgsz, max_side, use_pf, enable_flow, enable_depth = 3, 512, 720, False, True, True
 
         with self._lock:
             self._jobs[job_id] = {
@@ -355,7 +358,10 @@ class VideoJobManager:
 
         th = threading.Thread(
             target=self._run_job,
-            args=(job_id, input_path, stride, det_imgsz, max_side, use_pf, enable_flow, unet_model),
+            args=(
+                job_id, input_path, stride, det_imgsz, max_side,
+                use_pf, enable_flow, enable_depth, unet_model, prompt_preset, custom_prompts,
+            ),
             daemon=True,
         )
         th.start()
@@ -370,7 +376,10 @@ class VideoJobManager:
         max_side: int,
         use_pf: bool,
         enable_flow: bool,
+        enable_depth: bool,
         unet_model: Any,
+        prompt_preset: str = "all",
+        custom_prompts: Optional[List[str]] = None,
     ) -> None:
         t_start = time.perf_counter()
         cap = None
@@ -416,6 +425,9 @@ class VideoJobManager:
                 confirm_window=5,
                 fps=src_fps,
                 use_pf=use_pf,
+                prompt_preset=prompt_preset,
+                custom_prompts=custom_prompts,
+                enable_depth=enable_depth,
             )
 
             self._push_event(job_id, "started", {
@@ -515,7 +527,36 @@ class VideoJobManager:
             # Stage C: 1-ms Offline Bidirectional Track RNN + Tracklet Re-ID Stitcher
             summary = tracker.finalize_clip_tracks(frame_records)
 
+            # Persist any Boundless Open-World RAG discoveries from video into SQLite `discoveries`
+            try:
+                from db.store import get_store
+                for lane in summary.get("swimlanes", []):
+                    if lane.get("rag_discovery"):
+                        get_store().record_discovery(
+                            filename=job["filename"],
+                            display_class=str(lane.get("display_class") or "Unknown"),
+                            scientific_name=str(lane.get("scientific_name") or ""),
+                            lineage=str(lane.get("lineage") or ""),
+                            discovery_mode=str(lane.get("discovery_mode") or "ocean_atlas_rag"),
+                            confidence=float(lane.get("confidence") or 0.0),
+                            distance_m=lane.get("distance_m"),
+                            estimated_size_m=lane.get("estimated_size_m"),
+                            traits=lane.get("matched_traits") or [],
+                        )
+            except Exception:
+                pass
+
             # Stage D: Composite standalone tracked+restored MP4 download alongside plain restored MP4
+            self._push_event(job_id, "progress", {
+                "frame": fidx,
+                "total_frames": fidx,
+                "progress_pct": 99,
+                "processing_fps": round(fidx / max(0.05, time.perf_counter() - t_start), 2),
+                "active_tracks": summary.get("unique_tracks", 0),
+                "maxn": summary.get("maxn", []),
+                "mean_delta_uiqm": round(float(np.mean(uiqm_deltas)), 3) if uiqm_deltas else 0.0,
+                "stage": "Encoding tracked + restored MP4...",
+            })
             _render_annotated_video(
                 job["enhanced_path"],
                 job["annotated_path"],
@@ -525,6 +566,7 @@ class VideoJobManager:
                 height=out_h,
             )
             total_time = round(time.perf_counter() - t_start, 2)
+            enh_eng = getattr(enhancer, "_shot_engine", "ancuti_temporal")
 
             result_payload = {
                 "success": True,
@@ -539,11 +581,12 @@ class VideoJobManager:
                 "processing_fps": round(fidx / max(0.1, total_time), 2),
                 "stride": stride,
                 "scene_cuts": scene_cuts,
+                "enhancement_engine": enh_eng,
                 "mean_delta_uiqm": round(float(np.mean(uiqm_deltas)), 3) if uiqm_deltas else 0.0,
                 "enhanced_video_url": f"/api/video/file/{job_id}/enhanced",
                 "annotated_video_url": f"/api/video/file/{job_id}/annotated",
                 "raw_video_url": f"/api/video/file/{job_id}/raw",
-                "engine": "TemporalAncuti+DISFlow -> BoT-SORT(GMC)+YOLOE -> BiRNN(DFN-CLIP+BioCLIP)",
+                "engine": f"{enh_eng}+HaarWavelet+DISFlow -> OC-SORT(FishIoU)+YOLOE -> BiRNN(DFN-CLIP+BioCLIP+OceanAtlas)",
                 "summary": summary,
                 "frames": frame_records,
             }

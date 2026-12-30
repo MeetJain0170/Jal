@@ -74,6 +74,8 @@ class TemporalVideoEnhancer:
         # Stateful 12-D parameter vector:
         # [mean_r, mean_g, mean_b, gain_b, gain_g, gain_r, lo_b, lo_g, lo_r, hi_b, hi_g, hi_r]
         self._state_vec: Optional[np.ndarray] = None
+        # Stateful 3-D EMA veiling backscatter vector B_c (RGB in [0.08..0.92]) for zero-flicker UIFM
+        self._uifm_veil_vec: Optional[np.ndarray] = None
         self._prev_lab_hist: Optional[np.ndarray] = None
         self._prev_mean_l: Optional[float] = None
         self._prev_raw_gray_small: Optional[np.ndarray] = None
@@ -99,6 +101,7 @@ class TemporalVideoEnhancer:
 
     def reset(self) -> None:
         self._state_vec = None
+        self._uifm_veil_vec = None
         self._prev_lab_hist = None
         self._prev_mean_l = None
         self._prev_raw_gray_small = None
@@ -188,6 +191,97 @@ class TemporalVideoEnhancer:
         lo_eff = np.where((hi - lo) > 0.10, lo, 0.0)
         out = np.clip((balanced - lo_eff[None, None, :]) / span[None, None, :], 0.0, 1.0)
         return (out * 255.0).astype(np.uint8)
+
+    @staticmethod
+    def _measure_uifm_veil(small_bgr: np.ndarray) -> np.ndarray:
+        """Estimate 3-D RGB veiling backscatter B_c on 160x90 thumbnail (<0.15ms)."""
+        sub_rgb = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) * (1.0 / 255.0)
+        gray = 0.299 * sub_rgb[:, :, 0] + 0.587 * sub_rgb[:, :, 1] + 0.114 * sub_rgb[:, :, 2]
+        gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+        grad = gx * gx + gy * gy
+        smooth_mask = grad <= np.percentile(grad, 35.0)
+        bg_score = (sub_rgb[:, :, 1] + sub_rgb[:, :, 2]) * 0.5 - 0.35 * sub_rgb[:, :, 0]
+        masked_score = np.where(smooth_mask, bg_score, -1.0)
+        thresh = float(np.percentile(masked_score, 99.0))
+        veil_pixels = sub_rgb[masked_score >= thresh]
+        if veil_pixels.shape[0] < 6:
+            B = np.percentile(sub_rgb.reshape(-1, 3), 95.0, axis=0)
+        else:
+            B = np.median(veil_pixels, axis=0)
+        return np.clip(B, 0.08, 0.92).astype(np.float32)
+
+    def _fast_uifm_frame(self, img_bgr: np.ndarray, state_vec: np.ndarray, veil_rgb: np.ndarray) -> np.ndarray:
+        """
+        Zero-Flicker Temporal UIFM Beer-Lambert Physics Backscatter Restoration (BGR -> RGB).
+        Uses EMA-smoothed veiling light B_c + O(1) boxFilter transmission + EMA white-balance
+        so turbid/deep-green video shots recover true color & clarity with zero pumping.
+        """
+        img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) * (1.0 / 255.0)
+        h, w = img_rgb.shape[:2]
+        B = veil_rgb
+
+        # Underwater Dark Channel Prior (green/blue) + O(1) boxFilter smooth transmission
+        norm_g = img_rgb[:, :, 1] / max(0.12, float(B[1]))
+        norm_b = img_rgb[:, :, 2] / max(0.12, float(B[2]))
+        udcp = np.minimum(norm_g, norm_b)
+        k = max(7, min(19, (min(h, w) // 48) | 1))
+        dark_min = cv2.erode(udcp, np.ones((k, k), np.uint8))
+        t_coarse = np.clip(1.0 - 0.60 * dark_min, 0.30, 0.96).astype(np.float32)
+        rk = max(15, min(37, (min(h, w) // 24) | 1))
+        t_smooth = cv2.boxFilter(t_coarse, cv2.CV_32F, (rk, rk))
+        t_base = np.clip(0.35 * t_coarse + 0.65 * t_smooth, 0.32, 0.98)
+
+        # Wavelength-selective Beer-Lambert transmission (bounded red compensation)
+        r_deficit = float(np.clip(max(float(B[1]), float(B[2])) - float(B[0]), 0.0, 0.45))
+        t_r = np.clip(np.power(t_base, 1.0 + 0.55 * r_deficit), 0.34, 0.98)
+        t_g = np.clip(t_base, 0.34, 0.98)
+        t_b = np.clip(np.power(t_base, 0.92), 0.34, 0.98)
+        t_rgb = np.stack([t_r, t_g, t_b], axis=-1)
+
+        J = np.clip((img_rgb - B[None, None, :] * (1.0 - t_rgb)) / t_rgb, 0.0, 1.0)
+        j_bgr = cv2.cvtColor((J * 255.0).astype(np.uint8), cv2.COLOR_RGB2BGR)
+
+        # Apply temporally smoothed WB + gentle saturation guard + CLAHE
+        wb_bgr = self._apply_smooth_wb(j_bgr, state_vec)
+        hsv = cv2.cvtColor(wb_bgr, cv2.COLOR_BGR2HSV)
+        hsv[:, :, 1] = np.minimum(hsv[:, :, 1], 219)
+        wb_bgr = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+        lab = cv2.cvtColor(wb_bgr, cv2.COLOR_BGR2LAB)
+        lab[:, :, 0] = self._clahe.apply(lab[:, :, 0])
+        return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
+
+    def _select_shot_engine(self, frame_rgb: np.ndarray, state_vec: np.ndarray, veil_rgb: np.ndarray) -> str:
+        """
+        1-shot 320px Proxy Tournament (matching Image v9 `enhance_best`!) executed ONCE per
+        shot/scene-cut (~20 ms). Locks either `ancuti_temporal` or `uifm_temporal` (or
+        `unet_guided` on CUDA) for the entire shot so video gets UIFM clarity with zero flicker.
+        """
+        try:
+            from enhance import _score_candidate
+
+            h, w = frame_rgb.shape[:2]
+            scale = min(1.0, 320.0 / float(max(h, w)))
+            pw = max(64, int(round(w * scale)))
+            ph = max(64, int(round(h * scale)))
+            proxy_rgb = cv2.resize(frame_rgb, (pw, ph), interpolation=cv2.INTER_AREA) if scale < 1.0 else frame_rgb
+            proxy_bgr = cv2.cvtColor(proxy_rgb, cv2.COLOR_RGB2BGR)
+
+            cand_ancuti = self._fast_ancuti_frame(proxy_bgr, state_vec)
+            cand_uifm = self._fast_uifm_frame(proxy_bgr, state_vec, veil_rgb)
+            sc_ancuti = _score_candidate(proxy_rgb, cand_ancuti)["composite"]
+            sc_uifm = _score_candidate(proxy_rgb, cand_uifm)["composite"]
+            best_eng, best_sc = ("uifm_temporal", sc_uifm) if sc_uifm > sc_ancuti + 0.015 else ("ancuti_temporal", sc_ancuti)
+
+            if self.unet_model is not None and self.use_unet_on_gpu and str(config.DEVICE).startswith("cuda"):
+                from enhance import enhance_image
+                cand_unet = np.array(enhance_image(self.unet_model, Image.fromarray(proxy_rgb), use_hybrid=True))
+                sc_unet = _score_candidate(proxy_rgb, cand_unet)["composite"]
+                if sc_unet > best_sc + 0.015:
+                    best_eng = "unet_guided"
+            return best_eng
+        except Exception:
+            return "ancuti_temporal"
 
     def _fast_ancuti_frame(self, img_bgr: np.ndarray, state_vec: np.ndarray) -> np.ndarray:
         """Fast 3-level Ancuti pyramid fusion using smoothed WB parameters (BGR -> RGB)."""
@@ -340,28 +434,29 @@ class TemporalVideoEnhancer:
         if is_cut:
             self._scene_cuts += 1
             self._state_vec = None
+            self._uifm_veil_vec = None
             self._prev_raw_gray_small = None
             self._prev_enh_l = None
 
         raw_params = self._measure_raw_params(small_bgr)
+        raw_veil = self._measure_uifm_veil(small_bgr)
         if self._state_vec is None:
             self._state_vec = raw_params.copy()
-            # Optionally lock U-Net guided fusion on shot keyframes ONLY when CUDA GPU is present
-            if self.unet_model is not None and self.use_unet_on_gpu and str(config.DEVICE).startswith("cuda"):
-                try:
-                    from enhance import enhance_best
-                    res = enhance_best(self.unet_model, Image.fromarray(frame_rgb))
-                    self._shot_engine = res.get("winner_engine", "ancuti_temporal")
-                except Exception:
-                    self._shot_engine = "ancuti_temporal"
-            else:
-                self._shot_engine = "ancuti_temporal"
+            self._uifm_veil_vec = raw_veil.copy()
+            self._shot_engine = self._select_shot_engine(frame_rgb, self._state_vec, self._uifm_veil_vec)
         else:
             self._state_vec = (1.0 - self.ema_beta) * self._state_vec + self.ema_beta * raw_params
+            self._uifm_veil_vec = (
+                raw_veil.copy()
+                if self._uifm_veil_vec is None
+                else (1.0 - self.ema_beta) * self._uifm_veil_vec + self.ema_beta * raw_veil
+            )
 
         if self._shot_engine == "unet_guided" and self.unet_model is not None and str(config.DEVICE).startswith("cuda"):
             from enhance import enhance_image
             enh_rgb = np.array(enhance_image(self.unet_model, Image.fromarray(frame_rgb), use_hybrid=True))
+        elif self._shot_engine == "uifm_temporal" and getattr(config, "ENABLE_UIFM_PHYSICS", True):
+            enh_rgb = self._fast_uifm_frame(img_bgr, self._state_vec, self._uifm_veil_vec)
         else:
             enh_rgb = self._fast_ancuti_frame(img_bgr, self._state_vec)
 

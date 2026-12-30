@@ -5,6 +5,7 @@ so local dev, Docker, Hugging Face Spaces, Render, and Railway work without
 editing code.
 """
 import os
+import sys
 import torch
 
 try:
@@ -31,7 +32,15 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(BACKEND_DIR)
+FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
+ML_DIR = os.path.join(BASE_DIR, "ml")
+WEIGHTS_DIR = os.path.join(BASE_DIR, "data", "weights")
+for _sys_p in (BACKEND_DIR, ML_DIR, BASE_DIR):
+    if _sys_p not in sys.path:
+        sys.path.insert(0, _sys_p)
+
 if not os.environ.get("HF_HOME"):
     os.environ["HF_HOME"] = os.path.join(BASE_DIR, ".cache", "huggingface")
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
@@ -89,18 +98,25 @@ ENABLE_WORMS_LOOKUP = _env_bool("ENABLE_WORMS_LOOKUP", True)
 WORMS_TIMEOUT_SEC = float(os.environ.get("WORMS_TIMEOUT_SEC", "1.2"))
 OOD_MARGIN_THRESH = float(os.environ.get("OOD_MARGIN_THRESH", "0.065"))
 
+def _resolve_weight(filename: str) -> str:
+    in_weights = os.path.join(WEIGHTS_DIR, filename)
+    if os.path.isfile(in_weights):
+        return in_weights
+    return filename
+
+
 # Segmentation, Open-Vocab YOLOE, Specialist Species Classifier & Agentic/n8n
 ENABLE_YOLOE_SEGMENTER = _env_bool("ENABLE_YOLOE_SEGMENTER", True)
 YOLOE_WEIGHTS = os.environ.get(
     "YOLOE_WEIGHTS",
-    "yoloe-11s-seg.pt" if _IS_LOW_MEM else "yoloe-11m-seg.pt",
+    _resolve_weight("yoloe-11s-seg.pt" if _IS_LOW_MEM else "yoloe-11m-seg.pt"),
 )
 YOLOE_CONF_THRESH = float(os.environ.get("YOLOE_CONF_THRESH", "0.18"))
 YOLOE_IMG_SIZE = _env_int("YOLOE_IMG_SIZE", 640)
 
 # Prompt-Free YOLOE safety net (4,585 built-in classes — catches close-ups like Sea Lion)
 ENABLE_YOLOE_PROMPT_FREE = _env_bool("ENABLE_YOLOE_PROMPT_FREE", RUNTIME_PROFILE != "cloud")
-YOLOE_PF_WEIGHTS = os.environ.get("YOLOE_PF_WEIGHTS", "yoloe-11s-seg-pf.pt")
+YOLOE_PF_WEIGHTS = os.environ.get("YOLOE_PF_WEIGHTS", _resolve_weight("yoloe-11s-seg-pf.pt"))
 YOLOE_PF_CONF_THRESH = float(os.environ.get("YOLOE_PF_CONF_THRESH", "0.16"))
 
 # Stage 2 Specialist Crop Classifier: DFN2B-CLIP (Domain & Distractor Gate) + BioCLIP (Species ID)

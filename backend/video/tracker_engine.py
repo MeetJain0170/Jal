@@ -27,8 +27,10 @@ import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+import config
 from analysis.threat_analysis import compute_threat_score
 from analysis.water_quality import analyze_water_quality
+from depth.depth_estimator import estimate_target_geometry
 from detection.pipeline import (
     _bbox_iou,
     _dedupe_proposals,
@@ -209,6 +211,10 @@ class _ActiveTrack:
     raw_class: str = ""
     source: str = "yoloe_seg"
     mask_source: str = "yoloe_pixel_mask"
+    open_world_candidate: bool = False
+    pf_raw_label: str = ""
+    custom_prompt_match: bool = False
+    custom_unmapped: bool = False
     trail: List[List[float]] = field(default_factory=list)
 
 
@@ -227,6 +233,9 @@ class UnderwaterVideoTracker:
         confirm_window: int = 5,
         fps: float = 24.0,
         use_pf: bool = False,
+        prompt_preset: str = "all",
+        custom_prompts: Optional[List[str]] = None,
+        enable_depth: bool = True,
     ) -> None:
         ensure_lap_shim()
         self.stride = max(1, int(stride))
@@ -235,6 +244,11 @@ class UnderwaterVideoTracker:
         self.max_missed_frames = max(int(max_missed_frames), int(round(self.fps * 0.6)))
         self.max_lost_frames = max(36, int(round(self.fps * 1.8)))
         self.use_pf = bool(use_pf)
+        self.prompt_preset = (prompt_preset or "all").strip().lower() or "all"
+        self.custom_prompts = list(custom_prompts) if custom_prompts else None
+        self.enable_depth = bool(enable_depth and getattr(config, "ENABLE_MIDAS", True))
+        self.depth_stride = max(24, int(round(self.fps * 1.2)))
+        self._last_depth_norm: Optional[np.ndarray] = None
 
         self.memory = TrackRecurrentMemory(
             confirm_hits=confirm_hits,
@@ -255,12 +269,14 @@ class UnderwaterVideoTracker:
         }
         self.maxn_by_species: Dict[str, Dict[str, Any]] = {}
         self.peak_threat: Dict[str, Any] = {"score": 0.0, "alert_level": "Green", "frame_idx": 0}
+        self.peak_axes: Dict[str, float] = {"security": 0.0, "safety": 0.0, "ecological": 0.0}
         self.keyframe_classifications_total: int = 0
         self.frames_processed: int = 0
 
     def reset_shot(self) -> None:
         """Reset camera-motion history on hard scene cuts so old boxes don't warp into a new shot."""
         self._prev_gray_small = None
+        self._last_depth_norm = None
         self._active.clear()
         self._lost.clear()
 
@@ -388,6 +404,15 @@ class UnderwaterVideoTracker:
             except Exception:
                 pass
         turbidity_idx = float(self._last_water.get("turbidity_index", 0.25))
+        vis_m = float(self._last_water.get("visibility_range_meters", 10.0) or 10.0)
+
+        # Sample fast 1-pass Guided MiDaS depth periodically (once every ~0.85s) for 3D range & size
+        if self.enable_depth and (frame_idx == 0 or scene_cut or (frame_idx % self.depth_stride == 0)):
+            try:
+                from depth.depth_estimator import estimate_depth_tensor
+                self._last_depth_norm = estimate_depth_tensor(enhanced_rgb)
+            except Exception:
+                pass
 
         # 1) Snow-Masked BoT-SORT Sparse Optical Flow Camera Motion Compensation
         gray_small = cv2.resize(cv2.cvtColor(enhanced_rgb, cv2.COLOR_RGB2GRAY), (256, 144), interpolation=cv2.INTER_AREA)
@@ -413,13 +438,15 @@ class UnderwaterVideoTracker:
             pipe = get_detection_pipeline()
             run_pf = bool(self.use_pf or frame_idx == 0 or scene_cut)
             use_raw = raw_rgb if (raw_rgb is not None and (frame_idx == 0 or scene_cut or (self.use_pf and frame_idx % (self.stride * 2) == 0))) else None
-            # Lightweight YOLOE-11m-Seg on routine balanced/fast frames (~3-4x faster on CPU)
+            # Lightweight YOLOE-11m-Seg + dynamic mission/custom prompts on keyframes
             proposals, _ = pipe.propose_and_segment(
                 enhanced_rgb,
                 raw_rgb=use_raw,
                 imgsz=self.detect_imgsz,
                 is_video=(self.detect_imgsz < 600),
                 use_pf=run_pf,
+                prompt_preset=self.prompt_preset,
+                custom_prompts=self.custom_prompts,
             )
 
             # Deduplicate overlapping Stage-1 proposals BEFORE association so one fish never spawns twin track IDs
@@ -445,6 +472,10 @@ class UnderwaterVideoTracker:
                 tr.raw_class = str(p.get("raw_class", tr.raw_class))
                 tr.source = str(p.get("source", tr.source))
                 tr.mask_source = str(p.get("mask_source", tr.mask_source))
+                tr.open_world_candidate = bool(p.get("open_world_candidate", tr.open_world_candidate))
+                tr.pf_raw_label = str(p.get("pf_raw_label", tr.pf_raw_label))
+                tr.custom_prompt_match = bool(p.get("custom_prompt_match", tr.custom_prompt_match))
+                tr.custom_unmapped = bool(p.get("custom_unmapped", tr.custom_unmapped))
 
                 area_r = max(0.0, (tr.bbox[2] - tr.bbox[0]) * (tr.bbox[3] - tr.bbox[1])) / img_area
                 self.memory.register_detection(
@@ -511,6 +542,10 @@ class UnderwaterVideoTracker:
                     raw_class=str(p.get("raw_class", "")),
                     source=str(p.get("source", "yoloe_seg")),
                     mask_source=str(p.get("mask_source", "yoloe_pixel_mask")),
+                    open_world_candidate=bool(p.get("open_world_candidate", False)),
+                    pf_raw_label=str(p.get("pf_raw_label", "")),
+                    custom_prompt_match=bool(p.get("custom_prompt_match", False)),
+                    custom_unmapped=bool(p.get("custom_unmapped", False)),
                     trail=prev_trail,
                 )
                 self._active[tid] = tr
@@ -559,6 +594,11 @@ class UnderwaterVideoTracker:
                 if self.memory.needs_keyframe_classification(tid, frame_idx, tr.last_stage1_prior, area_r, sharp):
                     kf_tids.append(tid)
                     kf_meta.append((tr.last_stage1_prior, area_r, sharp))
+                    kf_geom = (
+                        estimate_target_geometry(self._last_depth_norm, tr.bbox, w, h, visibility_m=vis_m)
+                        if self._last_depth_norm is not None
+                        else {}
+                    )
                     kf_props.append({
                         "track_id": tid,
                         "bbox": tr.bbox,
@@ -569,6 +609,11 @@ class UnderwaterVideoTracker:
                         "raw_class": tr.raw_class,
                         "source": tr.source,
                         "mask_source": tr.mask_source,
+                        "open_world_candidate": tr.open_world_candidate,
+                        "pf_raw_label": tr.pf_raw_label,
+                        "custom_prompt_match": tr.custom_prompt_match,
+                        "custom_unmapped": tr.custom_unmapped,
+                        "estimated_size_m": kf_geom.get("estimated_size_m"),
                         "class": self.memory.tracks[tid].slug,
                         "display_class": self.memory.tracks[tid].display_class,
                         "category": self.memory.tracks[tid].category,
@@ -614,7 +659,12 @@ class UnderwaterVideoTracker:
                 if len(tr.trail) > 14:
                     tr.trail = tr.trail[-14:]
 
-            frame_dets.append({
+            geom = (
+                estimate_target_geometry(self._last_depth_norm, tr.bbox, w, h, visibility_m=vis_m)
+                if self._last_depth_norm is not None
+                else {}
+            )
+            det_item: Dict[str, Any] = {
                 "track_id": tid,
                 "class": st.slug,
                 "display_class": st.display_class,
@@ -627,7 +677,19 @@ class UnderwaterVideoTracker:
                 "trail": list(tr.trail),
                 "source": tr.source,
                 "classifier_source": st.classifier_source,
-            })
+            }
+            if geom.get("distance_m") is not None:
+                det_item["distance_m"] = geom["distance_m"]
+                det_item["bearing_deg"] = geom.get("bearing_deg")
+                det_item["depth_zone"] = geom.get("depth_zone")
+                det_item["estimated_size_m"] = geom.get("estimated_size_m")
+            if st.rag_discovery:
+                det_item["rag_discovery"] = True
+                det_item["discovery_mode"] = st.discovery_mode
+                det_item["lineage"] = st.lineage
+                det_item["iucn_status"] = st.iucn_status
+                det_item["matched_traits"] = list(st.matched_traits)
+            frame_dets.append(det_item)
 
         # Protect diver flippers from transient fish fragments
         frame_dets = _filter_diver_limb_fragments(frame_dets)
@@ -652,10 +714,14 @@ class UnderwaterVideoTracker:
                 }
 
         threat = compute_threat_score(frame_dets, turbidity_index=turbidity_idx, img_w=w, img_h=h)
+        axes = threat.get("axes") or {"security": 0.0, "safety": 0.0, "ecological": 0.0}
+        for ax_k in ("security", "safety", "ecological"):
+            self.peak_axes[ax_k] = round(max(self.peak_axes[ax_k], float(axes.get(ax_k, 0.0))), 1)
         if float(threat["threat_score"]) >= float(self.peak_threat["score"]):
             self.peak_threat = {
                 "score": threat["threat_score"],
                 "alert_level": threat["alert_level"],
+                "axes": axes,
                 "frame_idx": frame_idx,
                 "time_s": round(frame_idx / self.fps, 2),
                 "recommendations": threat.get("recommendations", []),
@@ -667,6 +733,7 @@ class UnderwaterVideoTracker:
             "detections": frame_dets,
             "threat_score": threat["threat_score"],
             "alert_level": threat["alert_level"],
+            "axes": axes,
             "water": {
                 "turbidity_index": self._last_water.get("turbidity_index", 0.25),
                 "turbidity_level": self._last_water.get("turbidity_level", "Moderate"),
@@ -816,6 +883,12 @@ class UnderwaterVideoTracker:
                 nd["scientific_name"] = ident.get("scientific_name")
                 nd["confidence"] = ident["confidence"]
                 nd["classifier_source"] = ident["classifier_source"]
+                if ident.get("rag_discovery"):
+                    nd["rag_discovery"] = True
+                    nd["discovery_mode"] = ident.get("discovery_mode")
+                    nd["lineage"] = ident.get("lineage")
+                    nd["iucn_status"] = ident.get("iucn_status")
+                    nd["matched_traits"] = ident.get("matched_traits") or []
                 center = nd.get("center")
                 if isinstance(center, list) and len(center) == 2:
                     hist = trail_history.setdefault(tid, [])
@@ -915,14 +988,29 @@ class UnderwaterVideoTracker:
                     kept_frame.append(d)
             rec["detections"] = kept_frame
 
+        # Compute per-track median metric distance & size across the clip
+        track_dists: Dict[int, List[float]] = {}
+        track_sizes: Dict[int, List[float]] = {}
+        for rec in frame_records:
+            for d in rec.get("detections", []):
+                tid = int(d["track_id"])
+                if d.get("distance_m") is not None:
+                    track_dists.setdefault(tid, []).append(float(d["distance_m"]))
+                if d.get("estimated_size_m") is not None:
+                    track_sizes.setdefault(tid, []).append(float(d["estimated_size_m"]))
+
         # Build track swimlane summaries for the interactive timeline UI
         swimlanes: List[Dict[str, Any]] = []
         for tid, ident in sorted(final_identities.items(), key=lambda kv: (kv[1]["first_frame"], kv[0])):
+            d_vals = track_dists.get(tid)
+            s_vals = track_sizes.get(tid)
             swimlanes.append({
                 **ident,
                 "start_s": round(ident["first_frame"] / self.fps, 2),
                 "end_s": round(ident["last_frame"] / self.fps, 2),
                 "best_time_s": round(ident["best_frame"] / self.fps, 2),
+                "distance_m": round(float(np.median(d_vals)), 1) if d_vals else None,
+                "estimated_size_m": round(float(np.median(s_vals)), 2) if s_vals else None,
             })
 
         return {
@@ -930,5 +1018,6 @@ class UnderwaterVideoTracker:
             "maxn": sorted(recomputed_maxn.values(), key=lambda x: (-x["max_n"], x["species"])),
             "unique_tracks": len(swimlanes),
             "peak_threat": self.peak_threat,
+            "peak_axes": self.peak_axes,
             "keyframe_classifications": self.keyframe_classifications_total,
         }

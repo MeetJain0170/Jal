@@ -32,7 +32,7 @@ import config
 logger = logging.getLogger("JalOceanAtlas")
 
 _ATLAS_JSON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ocean_atlas.json")
-_TAXONOMY_JSON = os.path.join(config.BASE_DIR, "detection", "taxonomy.json")
+_TAXONOMY_JSON = os.path.join(config.BACKEND_DIR, "detection", "taxonomy.json")
 _ATLAS_SINGLETON: Optional["OceanAtlasIndex"] = None
 
 # Default typical metric size bounds [min_m, max_m] by taxonomy group when unspecified

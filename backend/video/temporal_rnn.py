@@ -117,6 +117,14 @@ class KeyframeObservation:
     category: str
     scientific_name: Optional[str]
     confidence: float
+    classifier_source: str = "dfn_bioclip"
+    rag_discovery: bool = False
+    discovery_mode: Optional[str] = None
+    lineage: Optional[str] = None
+    iucn_status: Optional[str] = None
+    matched_traits: List[str] = field(default_factory=list)
+    atlas_guidance: str = ""
+    custom_prompt_match: bool = False
 
 
 @dataclass
@@ -156,6 +164,13 @@ class TrackState:
     classifier_source: str = "pending"
     raw_class: str = ""
     is_pf: bool = False
+    rag_discovery: bool = False
+    discovery_mode: Optional[str] = None
+    lineage: Optional[str] = None
+    iucn_status: Optional[str] = None
+    matched_traits: List[str] = field(default_factory=list)
+    atlas_guidance: str = ""
+    custom_prompt_match: bool = False
 
 
 class TrackRecurrentMemory:
@@ -358,12 +373,23 @@ class TrackRecurrentMemory:
             category=str(classified.get("category", "Marine Life")),
             scientific_name=classified.get("scientific_name"),
             confidence=float(classified.get("confidence", 0.35)),
+            classifier_source=str(classified.get("classifier_source", "dfn_bioclip")),
+            rag_discovery=bool(classified.get("rag_discovery", False)),
+            discovery_mode=classified.get("discovery_mode"),
+            lineage=classified.get("lineage"),
+            iucn_status=classified.get("iucn_status"),
+            matched_traits=list(classified.get("matched_traits") or []),
+            atlas_guidance=str(classified.get("atlas_guidance") or ""),
+            custom_prompt_match=bool(classified.get("classifier_source") == "custom_open_vocab" or classified.get("custom_prompt_match")),
         )
         st.observations.append(obs)
 
+        # Preserve Ocean Atlas RAG discoveries & custom open-vocab targets directly
+        preserve_open_world = obs.rag_discovery or obs.classifier_source == "custom_open_vocab"
+
         # Re-project fused recurrent hidden state h_t onto text prototypes (<0.1ms)
         resolved = None
-        if classifier is not None and (st.h_dfn is not None or st.h_bio is not None):
+        if not preserve_open_world and classifier is not None and (st.h_dfn is not None or st.h_bio is not None):
             resolved = classifier.classify_smoothed_embeddings(
                 st.h_dfn,
                 st.h_bio,
@@ -388,7 +414,14 @@ class TrackRecurrentMemory:
             st.category = obs.category
             st.scientific_name = obs.scientific_name
             st.confidence = obs.confidence
-            st.classifier_source = str(classified.get("classifier_source", "dfn_bioclip"))
+            st.classifier_source = obs.classifier_source
+            st.rag_discovery = obs.rag_discovery
+            st.discovery_mode = obs.discovery_mode
+            st.lineage = obs.lineage
+            st.iucn_status = obs.iucn_status
+            st.matched_traits = list(obs.matched_traits)
+            st.atlas_guidance = obs.atlas_guidance
+            st.custom_prompt_match = obs.custom_prompt_match
 
         return st
 
@@ -425,9 +458,10 @@ class TrackRecurrentMemory:
 
             best_obs = max(st.observations, key=lambda o: o.quality)
             st.best_frame = best_obs.frame_idx
+            preserve_open_world = best_obs.rag_discovery or best_obs.classifier_source == "custom_open_vocab"
 
             resolved = None
-            if classifier is not None and (bi_dfn is not None or bi_bio is not None):
+            if not preserve_open_world and classifier is not None and (bi_dfn is not None or bi_bio is not None):
                 resolved = classifier.classify_smoothed_embeddings(
                     bi_dfn,
                     bi_bio,
@@ -454,7 +488,14 @@ class TrackRecurrentMemory:
                 st.category = best_obs.category
                 st.scientific_name = best_obs.scientific_name
                 st.confidence = best_obs.confidence
-                st.classifier_source = "bi_temporal_vote"
+                st.classifier_source = best_obs.classifier_source if preserve_open_world else "bi_temporal_vote"
+                st.rag_discovery = best_obs.rag_discovery
+                st.discovery_mode = best_obs.discovery_mode
+                st.lineage = best_obs.lineage
+                st.iucn_status = best_obs.iucn_status
+                st.matched_traits = list(best_obs.matched_traits)
+                st.atlas_guidance = best_obs.atlas_guidance
+                st.custom_prompt_match = best_obs.custom_prompt_match
 
             final_map[tid] = {
                 "track_id": tid,
@@ -464,6 +505,12 @@ class TrackRecurrentMemory:
                 "scientific_name": st.scientific_name,
                 "confidence": round(st.confidence, 4),
                 "classifier_source": st.classifier_source,
+                "rag_discovery": st.rag_discovery,
+                "discovery_mode": st.discovery_mode,
+                "lineage": st.lineage,
+                "iucn_status": st.iucn_status,
+                "matched_traits": list(st.matched_traits),
+                "atlas_guidance": st.atlas_guidance,
                 "first_frame": st.first_frame,
                 "last_frame": st.last_frame,
                 "best_frame": st.best_frame,

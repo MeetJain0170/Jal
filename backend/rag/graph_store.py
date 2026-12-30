@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import config
 
-_TAXONOMY_PATH = os.path.join(config.BASE_DIR, "detection", "taxonomy.json")
+_TAXONOMY_PATH = os.path.join(config.BACKEND_DIR, "detection", "taxonomy.json")
 _GRAPH_CACHE: Optional["MarineKnowledgeGraph"] = None
 
 
